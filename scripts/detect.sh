@@ -122,7 +122,7 @@ fi
 # Hem Play versionCode (≤ 2.1 milyar) hem iOS build sınırına sığar, her yıl/dakika kesin artar, okunaklıdır.
 BUILD_NUMBER=$(( 10#$(date -u +%y%j%H%M) ))
 # npm önbelleği yalnız package-lock.json varsa (setup-node yoksa hata verir)
-NPM_LOCK=""; [ "$PM" = npm ] && [ -f package-lock.json ] && NPM_LOCK="app/$APP_DIR/package-lock.json"
+NPM_LOCK=""; [ "$PM" = npm ] && [ -f package-lock.json ] && { if [ "$APP_DIR" = . ]; then NPM_LOCK="app/package-lock.json"; else NPM_LOCK="app/$APP_DIR/package-lock.json"; fi; }
 SLUG="$(echo "${REPO:-app}" | sed 's#.*/##' | tr '[:lower:]' '[:upper:]' | sed 's/[^A-Z0-9]/_/g')"
 
 {
