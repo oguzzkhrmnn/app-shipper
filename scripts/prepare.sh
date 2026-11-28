@@ -44,7 +44,11 @@ case "$TYPE" in
   expo)
     install_js
     [ -n "$PREPARE_CMD" ] && bash -c "$PREPARE_CMD"
-    if [ ! -d "$PLATFORM" ]; then x expo prebuild --platform "$PLATFORM" --no-install; fi
+    # A restored build cache can leave ios/Pods (or android/.gradle) without the native project,
+    # so check for the project itself, not just the folder.
+    if [ "$PLATFORM" = ios ]; then has_native() { ls -d ios/*.xcodeproj >/dev/null 2>&1; }
+    else has_native() { [ -f android/settings.gradle ] || [ -f android/settings.gradle.kts ]; }; fi
+    if ! has_native; then x expo prebuild --platform "$PLATFORM" --no-install; fi
     [ "$PLATFORM" = ios ] && pods ios
     ;;
   react-native)
