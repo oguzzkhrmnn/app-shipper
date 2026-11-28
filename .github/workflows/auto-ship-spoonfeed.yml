@@ -1,0 +1,39 @@
+name: Auto-ship spoonfeed
+# Sends oguzzkhrmnn/spoonfeed to TestFlight whenever its main branch has a commit that was not shipped yet,
+# so work pushed from anywhere (a cloud session, a phone) reaches testers without a computer running ship.
+# A ship run carries the short commit id in its name ("... #abc1234"), so each commit ships once; only the
+# newest commit of a busy stretch ships. Runs every 20 minutes and can be started by hand.
+on:
+  schedule:
+    - cron: "*/20 * * * *"
+  workflow_dispatch:
+
+permissions:
+  actions: write
+  contents: read
+
+concurrency:
+  group: auto-ship-spoonfeed
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      REPO: oguzzkhrmnn/spoonfeed
+    steps:
+      - name: Ship the newest commit on main if it was not shipped
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_TOKEN: ${{ secrets.SOURCE_TOKEN }}
+        run: |
+          set -euo pipefail
+          full=$(GH_TOKEN="$SOURCE_TOKEN" gh api "repos/$REPO/commits/main" --jq .sha)
+          short=${full:0:7}
+          [ -n "$short" ] || { echo "::error::cannot read $REPO main"; exit 1; }
+          titles=$(gh run list -R "$GITHUB_REPOSITORY" -w ship.yml -L 60 --json displayTitle,status --jq '.[] | "\(.status) \(.displayTitle)"')
+          if grep -q "#$short\$" <<<"$titles"; then echo "main $short already shipped (or shipping)"; exit 0; fi
+          if grep -v '^completed ' <<<"$titles" | grep -q "$REPO"; then echo "another ship run is still going; next check picks this up"; exit 0; fi
+          gh workflow run ship.yml -R "$GITHUB_REPOSITORY" -f repo="$REPO" -f platforms=ios -f ref="$full" -f run_id="$short"
+          echo "### Shipping $REPO@$short to TestFlight" >> "$GITHUB_STEP_SUMMARY"
