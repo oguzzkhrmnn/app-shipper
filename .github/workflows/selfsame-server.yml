@@ -84,7 +84,7 @@ jobs:
       - name: Status (read-only)
         if: ${{ inputs.action == 'status' }}
         run: |
-          ssh box 'set -x; uname -a; uptime; free -m; df -h / /opt 2>/dev/null; id; ls -la /etc/ssh/sshd_config.d/; sudo -n -l 2>&1 | tail -5; command -v docker && docker version --format "{{.Server.Version}}" 2>&1; sudo -n ufw status 2>&1 | head -20; systemctl is-active fail2ban caddy 2>&1; ls -la /opt/selfsame 2>&1 | head'
+          ssh box 'set -x; uname -a; uptime; free -m; df -h / /opt 2>/dev/null; id; ls -la /etc/ssh/sshd_config.d/; sudo -n -l 2>&1 | tail -5; command -v docker && docker version --format "{{.Server.Version}}" 2>&1; sudo -n ufw status 2>&1 | head -20; systemctl is-active fail2ban caddy 2>&1; systemctl status caddy --no-pager -l 2>&1 | tail -25; ls -la /opt/selfsame 2>&1 | head'
       - name: Bootstrap (idempotent)
         if: ${{ inputs.action == 'bootstrap' }}
         run: |
