@@ -1,0 +1,63 @@
+name: JS probe
+run-name: "JS probe ${{ inputs.repo }} ${{ inputs.ref }}"
+# Read-only diagnostics for an Expo app: installs deps, type-checks, and builds the iOS release JS bundle the way Xcode does,
+# then prints the bundle text around given line numbers (to map a release stack trace to a module). Uploads nothing anywhere.
+on:
+  workflow_dispatch:
+    inputs:
+      repo: { type: string, required: true }
+      ref: { type: string, required: true }
+      env: { description: ".env content", type: string, default: "EXPO_PUBLIC_DATA_SOURCE=mock" }
+      lines: { description: "line:col pairs, space separated", type: string, default: "" }
+      tsc: { type: boolean, default: true }
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+          token: ${{ secrets.SOURCE_TOKEN }}
+          path: app
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - name: Install
+        working-directory: app
+        run: npm ci --no-audit --no-fund
+      - name: Type-check
+        if: ${{ inputs.tsc }}
+        working-directory: app
+        continue-on-error: true
+        run: npx tsc --noEmit 2>&1 | tail -80
+      - name: Bundle (iOS release)
+        working-directory: app
+        env:
+          ENV_CONTENT: ${{ inputs.env }}
+        run: |
+          printf '%s\n' "$ENV_CONTENT" > .env
+          npx expo export:embed --platform ios --dev false --reset-cache --entry-file node_modules/expo-router/entry.js \
+            --bundle-output /tmp/main.jsbundle --assets-dest /tmp/assets 2>&1 | tail -15
+          wc -l /tmp/main.jsbundle
+      - name: Print around lines
+        env:
+          LINES: ${{ inputs.lines }}
+        run: |
+          python3 - <<'PY'
+          import os
+          L = open('/tmp/main.jsbundle', encoding='utf-8', errors='replace').read().split('\n')
+          for pair in os.environ.get('LINES', '').split():
+              ln, col = (pair.split(':') + ['1'])[:2]; ln, col = int(ln), int(col)
+              s = L[ln - 1] if 0 < ln <= len(L) else ''
+              print(f'=== {ln}:{col} (len {len(s)})')
+              print(s[max(0, col - 400): col + 400])
+              # nearest module header above
+              for k in range(ln - 1, max(0, ln - 4000), -1):
+                  if L[k].startswith('__d(') or '__d(function' in L[k][:40]:
+                      print(f'--- module header at line {k+1}: {L[k][:200]}'); break
+          PY
