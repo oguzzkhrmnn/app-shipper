@@ -16,6 +16,10 @@ run-name: "Selfsame server ${{ inputs.action }} @ ${{ inputs.ref }}"
 # (no 'logs' action: this repo is public, so Actions logs are public; read container logs over ssh from the owner's Mac)
 #   prod-check  send the sha; ops/prod-check.sh --expect-off
 #   ai-status / ai-real / ai-off  ops/scripts/ai-switch.sh status|real|off (image-analysis switches; never touches provider_mode, paid calls or HF)
+#   looks-dry   send the sha; fetch the 253 launch covers in THIS runner (scripts/fetch-covers.mjs, the box is not asked to), send them,
+#               then ops/scripts/looks-sync.sh dry on the box: strict validation + counts and slugs of the plan, read-only, changes nothing
+#   looks-sync  the same, then looks:sync for real (covers to the Storage bucket, one transaction). Idempotent. Run looks-dry first
+#   looks-pause pause ONE card (input slug, strict regex) with ops/scripts/looks-sync.sh pause; takes no source (script of the ref if on the box, else the deployed one)
 #   units       sudo selfsame-provision units (systemd timers; run after the first successful deploy)
 #   caddy       sudo selfsame-provision caddy <domain> (needs the `domain` input; DNS for api.<domain> first)
 on:
@@ -25,8 +29,9 @@ on:
       ref: { description: "commit sha of the app repo (40 hex digits for every action that sends source)", type: string, required: true }
       action:
         type: choice
-        options: [status, bootstrap, deploy-dry, deploy, migrate, prod-check, units, caddy, stylist-status, stylist-check, stylist-on, stylist-off, ai-status, ai-real, ai-off, anon-key, apple-status, apple-on, apple-off]
+        options: [status, bootstrap, deploy-dry, deploy, migrate, prod-check, units, caddy, stylist-status, stylist-check, stylist-on, stylist-off, ai-status, ai-real, ai-off, anon-key, apple-status, apple-on, apple-off, looks-dry, looks-sync, looks-pause]
         default: status
+      slug: { description: "looks-pause only: the slug of the card to pause (lower-case letters, digits, single hyphens)", type: string, default: "" }
       domain: { description: "apex domain, e.g. getselfsame.com (api.<domain> is the API host). Used by deploy-dry/deploy when .env is created, and by caddy", type: string, default: "" }
 
 permissions:
@@ -56,10 +61,14 @@ jobs:
           ACTION: ${{ inputs.action }}
           REF: ${{ inputs.ref }}
           DOMAIN: ${{ inputs.domain }}
+          SLUG: ${{ inputs.slug }}
         run: |
           set -euo pipefail
+          if [ "$ACTION" = looks-pause ]; then
+            [ "${#SLUG}" -le 80 ] && [[ "$SLUG" =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ]] || { echo "looks-pause needs a valid slug input"; exit 1; }
+          fi
           case "$ACTION" in
-            deploy-dry|deploy|migrate|prod-check|units|caddy)
+            deploy-dry|deploy|migrate|prod-check|units|caddy|looks-dry|looks-sync)
               [[ "$REF" =~ ^[0-9a-f]{40}$ ]] || { echo "ref must be a full 40-hex commit sha for '$ACTION'"; exit 1; }
               [ "$(git -C app rev-parse HEAD)" = "$REF" ] || { echo "checked-out commit differs from ref"; exit 1; }
               echo "NEEDS_SRC=1" >> "$GITHUB_ENV" ;;
@@ -167,6 +176,46 @@ jobs:
           # the script of the given ref when its archive is already on the box (a deploy-dry/deploy sent it), else the deployed one
           ref12="${REF:0:12}"; [[ "$ref12" =~ ^[0-9a-f]{12}$ ]] || ref12=none
           ssh box "s=/opt/selfsame/build/$ref12/ops/scripts/ai-switch.sh; [ -x \$s ] || s=/opt/selfsame/bin/scripts/ai-switch.sh; \$s $sub" </dev/null
+      - name: Looks (covers fetched in the runner, then dry-run or sync on the box)
+        if: ${{ inputs.action == 'looks-dry' || inputs.action == 'looks-sync' }}
+        env:
+          SHA: ${{ inputs.ref }}
+          ACTION: ${{ inputs.action }}
+        run: |
+          set -euo pipefail
+          # jimp-compact (what fetch-covers.mjs needs) goes into its own directory: the app's whole dependency tree is not installed
+          mkdir -p /tmp/fc && cp app/scripts/fetch-covers.mjs /tmp/fc/
+          (cd /tmp/fc && npm init -y >/dev/null && npm install --no-audit --no-fund --ignore-scripts jimp-compact@0.16.1 >/dev/null)
+          # prints counts and the slugs of failures only (never the URLs)
+          node /tmp/fc/fetch-covers.mjs --list app/docs/handoff/notes/COVER-DOWNLOADS.txt --out /tmp/covers/covers
+          n=$(find /tmp/covers/covers -name '*.jpg' | wc -l)
+          echo "covers on the runner: $n"
+          tar -C /tmp/covers -czf /tmp/covers.tgz covers
+          SUM=$(sha256sum /tmp/covers.tgz | awk '{print $1}')
+          ls -l /tmp/covers.tgz | awk '{print "archive bytes: " $5}'
+          S12="${SHA:0:12}"
+          ssh box "cat > /opt/selfsame/incoming/covers-$S12.tgz" < /tmp/covers.tgz
+          ssh box bash -s -- "$SHA" "$SUM" "$ACTION" <<'REMOTE'
+          set -euo pipefail
+          B=/opt/selfsame/build/${1:0:12}
+          S="$B/ops/scripts/looks-sync.sh"
+          "$S" covers --archive "/opt/selfsame/incoming/covers-${1:0:12}.tgz" --sum "$2" </dev/null
+          case "$3" in
+            looks-dry) "$S" dry </dev/null ;;
+            looks-sync) "$S" apply </dev/null ;;
+          esac
+          REMOTE
+      - name: Looks pause (one card)
+        if: ${{ inputs.action == 'looks-pause' }}
+        env:
+          REF: ${{ inputs.ref }}
+          SLUG: ${{ inputs.slug }}
+        run: |
+          set -euo pipefail
+          [ "${#SLUG}" -le 80 ] && [[ "$SLUG" =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ]] || { echo "bad slug"; exit 1; }
+          # the script of the given ref when its archive is already on the box (a looks-dry/looks-sync/deploy sent it), else the deployed one
+          ref12="${REF:0:12}"; [[ "$ref12" =~ ^[0-9a-f]{12}$ ]] || ref12=none
+          ssh box "s=/opt/selfsame/build/$ref12/ops/scripts/looks-sync.sh; [ -x \$s ] || s=/opt/selfsame/bin/scripts/looks-sync.sh; \$s pause $SLUG" </dev/null
       - name: Anon key (public by design; it ships inside every app build)
         if: ${{ inputs.action == 'anon-key' }}
         run: |
