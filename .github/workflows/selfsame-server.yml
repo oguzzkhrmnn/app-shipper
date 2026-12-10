@@ -1,17 +1,32 @@
 name: Selfsame server
 run-name: "Selfsame server ${{ inputs.action }} @ ${{ inputs.ref }}"
-# Runs a fixed, reviewed action on the Selfsame netcup box (deploy@62.83.183.122) over SSH.
+# Runs a fixed, reviewed action on the Selfsame netcup box (deploy@62.83.183.122) over SSH. No free-form command input.
 # The key is the owner's repo secret SELFSAME_SSH_KEY (he created it and stored it himself).
 # The host key is pinned: the run stops if the server's ED25519 fingerprint is not the one the owner saw on first login.
+# The box holds NO credential for the private app repo: this workflow checks it out (SOURCE_TOKEN), makes a `git archive`
+# of the sha and sends it over ssh (ops/netcup/receive-source.sh unpacks it to /opt/selfsame/build/<sha12>/).
+#
+# Remote scripts arrive on ssh stdin, so every command that could read stdin (docker exec -i ...) is run with </dev/null.
+# Actions (order for the first deploy: status, bootstrap [done], deploy-dry, deploy, [owner: DNS], caddy, prod-check, units):
+#   status      read-only look at the box
+#   bootstrap   ops/netcup/bootstrap.sh (idempotent; needs root again after the first run, see ops/netcup/README.md)
+#   deploy-dry  send the sha; gen-secrets (rehearsal shape, only when /opt/selfsame/.env is missing); deploy.sh --dry-run; migrate --check when the db runs
+#   deploy      the same, then deploy.sh --from-archive --ref <sha> --yes (real deploy, migrations included)
+#   migrate     send the sha; migrate.sh --check, then apply
+#   logs        last 200 lines of every selfsame container (these land in the Actions log)
+#   prod-check  send the sha; ops/prod-check.sh --expect-off
+#   units       sudo selfsame-provision units (systemd timers; run after the first successful deploy)
+#   caddy       sudo selfsame-provision caddy <domain> (needs the `domain` input; DNS for api.<domain> first)
 on:
   workflow_dispatch:
     inputs:
       repo: { type: string, default: "oguzzkhrmnn/kombin" }
-      ref: { description: "commit sha of the app repo whose ops/ scripts are used", type: string, required: true }
+      ref: { description: "commit sha of the app repo (40 hex digits for every action that sends source)", type: string, required: true }
       action:
         type: choice
-        options: [status, bootstrap]
+        options: [status, bootstrap, deploy-dry, deploy, migrate, logs, prod-check, units, caddy]
         default: status
+      domain: { description: "apex domain, e.g. getselfsame.com (api.<domain> is the API host). Used by deploy-dry/deploy when .env is created, and by caddy", type: string, default: "" }
 
 permissions:
   contents: read
@@ -27,7 +42,7 @@ env:
 jobs:
   run:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
         with:
@@ -35,6 +50,24 @@ jobs:
           ref: ${{ inputs.ref }}
           token: ${{ secrets.SOURCE_TOKEN }}
           path: app
+      - name: Validate inputs
+        env:
+          ACTION: ${{ inputs.action }}
+          REF: ${{ inputs.ref }}
+          DOMAIN: ${{ inputs.domain }}
+        run: |
+          set -euo pipefail
+          case "$ACTION" in
+            deploy-dry|deploy|migrate|prod-check|units|caddy)
+              [[ "$REF" =~ ^[0-9a-f]{40}$ ]] || { echo "ref must be a full 40-hex commit sha for '$ACTION'"; exit 1; }
+              [ "$(git -C app rev-parse HEAD)" = "$REF" ] || { echo "checked-out commit differs from ref"; exit 1; }
+              echo "NEEDS_SRC=1" >> "$GITHUB_ENV" ;;
+          esac
+          re='^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,24}$'
+          if [ -n "$DOMAIN" ]; then
+            [ "${#DOMAIN}" -le 253 ] && [[ "$DOMAIN" =~ $re ]] || { echo "bad domain input"; exit 1; }
+          fi
+          if [ "$ACTION" = caddy ]; then [ -n "$DOMAIN" ] || { echo "caddy needs the domain input"; exit 1; }; fi
       - name: SSH setup (pinned host key)
         env:
           KEY: ${{ secrets.SELFSAME_SSH_KEY }}
@@ -56,6 +89,96 @@ jobs:
         if: ${{ inputs.action == 'bootstrap' }}
         run: |
           ssh box 'sudo -n bash -s' < app/ops/netcup/bootstrap.sh
+      - name: Send source (git archive of the sha, no git on the box)
+        if: ${{ env.NEEDS_SRC == '1' }}
+        env:
+          SHA: ${{ inputs.ref }}
+        run: |
+          set -euo pipefail
+          paths=(ops supabase/migrations services/backend)
+          [ -z "$(git -C app ls-tree --name-only "$SHA" supabase/tests)" ] || paths+=(supabase/tests)
+          git -C app archive --format=tar.gz -o /tmp/src.tar.gz "$SHA" "${paths[@]}"
+          SUM=$(sha256sum /tmp/src.tar.gz | awk '{print $1}')
+          ls -l /tmp/src.tar.gz
+          ssh box "mkdir -p /opt/selfsame/incoming && cat > /opt/selfsame/incoming/$SHA.tar.gz" < /tmp/src.tar.gz
+          ssh box bash -s -- "$SHA" "$SUM" < app/ops/netcup/receive-source.sh
+      - name: Deploy dry-run (read-only plan)
+        if: ${{ inputs.action == 'deploy-dry' }}
+        env:
+          SHA: ${{ inputs.ref }}
+          DOMAIN: ${{ inputs.domain }}
+        run: |
+          ssh box bash -s -- "$SHA" "${DOMAIN:--}" <<'REMOTE'
+          set -euo pipefail
+          SHA=$1; DOM=$2; [ "$DOM" = "-" ] && DOM=""
+          B=/opt/selfsame/build/${SHA:0:12}
+          if [ ! -e /opt/selfsame/.env ]; then "$B/ops/scripts/gen-secrets.sh" --rehearsal ${DOM:+--domain "$DOM"} </dev/null; else echo ".env exists: untouched"; fi
+          "$B/ops/deploy.sh" --dry-run --from-archive --ref "$SHA" </dev/null
+          if [ "$(docker inspect -f '{{.State.Running}}' selfsame-db 2>/dev/null || true)" = true ]; then
+            "$B/ops/scripts/migrate.sh" --dir "$B/supabase/migrations" --tests "$B/supabase/tests" --check </dev/null
+          else
+            echo "database not running yet: migrate --check happens inside the real deploy"
+          fi
+          REMOTE
+      - name: Deploy (real)
+        if: ${{ inputs.action == 'deploy' }}
+        env:
+          SHA: ${{ inputs.ref }}
+          DOMAIN: ${{ inputs.domain }}
+        run: |
+          ssh box bash -s -- "$SHA" "${DOMAIN:--}" <<'REMOTE'
+          set -euo pipefail
+          SHA=$1; DOM=$2; [ "$DOM" = "-" ] && DOM=""
+          B=/opt/selfsame/build/${SHA:0:12}
+          if [ ! -e /opt/selfsame/.env ]; then "$B/ops/scripts/gen-secrets.sh" --rehearsal ${DOM:+--domain "$DOM"} </dev/null; else echo ".env exists: untouched"; fi
+          "$B/ops/deploy.sh" --from-archive --ref "$SHA" --yes </dev/null
+          REMOTE
+      - name: Migrate (check, then apply)
+        if: ${{ inputs.action == 'migrate' }}
+        env:
+          SHA: ${{ inputs.ref }}
+        run: |
+          ssh box bash -s -- "$SHA" <<'REMOTE'
+          set -euo pipefail
+          B=/opt/selfsame/build/${1:0:12}
+          "$B/ops/scripts/migrate.sh" --dir "$B/supabase/migrations" --tests "$B/supabase/tests" --check </dev/null
+          "$B/ops/scripts/migrate.sh" --dir "$B/supabase/migrations" </dev/null
+          REMOTE
+      - name: Logs (last 200 lines per container)
+        if: ${{ inputs.action == 'logs' }}
+        run: |
+          ssh box bash -s <<'REMOTE'
+          set -uo pipefail
+          for c in $(docker ps -a --filter 'name=^selfsame-' --format '{{.Names}}' | sort); do
+            echo "===== $c ($(docker inspect -f '{{.State.Status}} restarts={{.RestartCount}}' "$c"))"
+            docker logs --tail 200 "$c" 2>&1
+          done
+          REMOTE
+      - name: Prod check (read-only)
+        if: ${{ inputs.action == 'prod-check' }}
+        env:
+          SHA: ${{ inputs.ref }}
+        run: |
+          ssh box bash -s -- "$SHA" <<'REMOTE'
+          set -uo pipefail
+          B=/opt/selfsame/build/${1:0:12}
+          "$B/ops/prod-check.sh" --expect-off </dev/null
+          REMOTE
+      - name: Units (systemd timers, journald limits)
+        if: ${{ inputs.action == 'units' }}
+        run: ssh box 'sudo -n /usr/local/sbin/selfsame-provision units'
+      - name: Caddy (config for the domain)
+        if: ${{ inputs.action == 'caddy' }}
+        env:
+          DOMAIN: ${{ inputs.domain }}
+        run: |
+          ssh box bash -s -- "$DOMAIN" <<'REMOTE'
+          set -euo pipefail
+          have=$(sed -n 's/^DOMAIN=//p' /opt/selfsame/.env 2>/dev/null | tail -n 1 || true)
+          [ "$have" = "$1" ] || echo "WARNING: .env DOMAIN is '${have:-empty}', not '$1': URLs inside the stack (auth redirects, signed URLs) use .env"
+          sudo -n /usr/local/sbin/selfsame-provision caddy "$1" </dev/null
+          systemctl is-active caddy
+          REMOTE
       - name: Clean up key
         if: always()
         run: rm -f ~/.ssh/id_selfsame
