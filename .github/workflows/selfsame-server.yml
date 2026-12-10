@@ -30,7 +30,8 @@ run-name: "Selfsame server ${{ inputs.action }} @ ${{ inputs.ref }}"
 #   stylist-index-purge-images   (P105) slug <store or site>: takedown of that store's kept pictures
 #   stylist-index-country  (P105) slug list | add-<CC> | remove-<CC>: ops.config index.countries
 #   stylist-index-discovery (P105) slug list | approve-<host>[:<CC>] | reject-<host>[:<CC>]: the demand queue (hosts and counts only)
-#   stylist-index-probe    (P105) slug optional country list like TR,GB: the ref's collectors from the box without the database (deploy-dry it first)
+#   stylist-index-shopping-probe (P105) one standard-queue Google Shopping task per Inditex brand (about 0.006 USD, cost guard), waits up to 45 min; counts only
+#   stylist-index-probe    (P105) slug sitemaps[,store,...] runs the sitemap / JSON-LD stores probe instead. slug optional country list like TR,GB: the ref's collectors from the box without the database (deploy-dry it first)
 #   stylist-tester   (S1) stylist-switch.sh tester add|remove|list me (input slug: add-me | remove-me | list): the owner's account (the oldest real auth user) joins or leaves ops.config
 #               stylist.unlimited_user_ids (no per-person daily message cap / spend guard). Prints only ok / not found and counts, never an address or an id (this repo and its logs are PUBLIC)
 #   smoke-live  ops/scripts/smoke-live.sh of the given ref (deploy-dry that sha first): a throwaway user walks the real-mode app flows
@@ -50,7 +51,7 @@ on:
       ref: { description: "commit sha of the app repo (40 hex digits for every action that sends source)", type: string, required: true }
       action:
         type: choice
-        options: [status, bootstrap, deploy-dry, deploy, migrate, prod-check, units, caddy, stylist-status, stylist-check, stylist-on, stylist-off, stylist-stores, stylist-recent, stylist-limits, stylist-eval, stylist-fetch-probe, stylist-own-fetch-probe, stylist-own-fetch-list, stylist-reader-probe, stylist-reader-shape, stylist-shopping-check, stylist-shopping-on, stylist-shopping-off, stylist-tester, stylist-index-status, stylist-index-run, stylist-index-on, stylist-index-off, stylist-index-purge-images, stylist-index-country, stylist-index-discovery, stylist-index-probe, render-probe, smoke-live, smoke-live-nollm, ai-status, ai-real, ai-off, anon-key, apple-status, apple-on, apple-off, looks-dry, looks-sync, looks-pause]
+        options: [status, bootstrap, deploy-dry, deploy, migrate, prod-check, units, caddy, stylist-status, stylist-check, stylist-on, stylist-off, stylist-stores, stylist-recent, stylist-limits, stylist-eval, stylist-fetch-probe, stylist-own-fetch-probe, stylist-own-fetch-list, stylist-reader-probe, stylist-reader-shape, stylist-shopping-check, stylist-shopping-on, stylist-shopping-off, stylist-tester, stylist-index-status, stylist-index-run, stylist-index-on, stylist-index-off, stylist-index-purge-images, stylist-index-country, stylist-index-discovery, stylist-index-probe, stylist-index-shopping-probe, render-probe, smoke-live, smoke-live-nollm, ai-status, ai-real, ai-off, anon-key, apple-status, apple-on, apple-off, looks-dry, looks-sync, looks-pause]
         default: status
       slug: { description: "stylist-tester: add-me | remove-me | list; looks-pause: the slug of the card to pause (lower-case letters, digits, single hyphens); stylist-eval: optional group ids like A,B,F", type: string, default: "" }
       domain: { description: "apex domain, e.g. getselfsame.com (api.<domain> is the API host). Used by deploy-dry/deploy when .env is created, and by caddy", type: string, default: "" }
@@ -183,7 +184,7 @@ jobs:
           SLUG: ${{ inputs.slug }}
         run: |
           sub="${ACTION#stylist-}"
-          case "$sub" in status|check|on|off|stores|recent|limits|eval|fetch-probe|own-fetch-probe|own-fetch-list|reader-probe|reader-shape|shopping-check|shopping-on|shopping-off|tester|index-status|index-run|index-on|index-off|index-purge-images|index-country|index-discovery|index-probe) ;; *) echo "bad action"; exit 1 ;; esac
+          case "$sub" in status|check|on|off|stores|recent|limits|eval|fetch-probe|own-fetch-probe|own-fetch-list|reader-probe|reader-shape|shopping-check|shopping-on|shopping-off|tester|index-status|index-run|index-on|index-off|index-purge-images|index-country|index-discovery|index-probe|index-shopping-probe) ;; *) echo "bad action"; exit 1 ;; esac
           # P105 index actions: the slug is checked against a strict pattern and turned into fixed words; nothing else reaches the remote shell
           case "$sub" in
             index-run)
@@ -202,7 +203,7 @@ jobs:
               elif [[ "$SLUG" =~ ^(approve|reject)-([a-z0-9][a-z0-9.-]{1,78}[a-z0-9])(:([A-Za-z]{2}))?$ ]]; then sub="index-discovery ${BASH_REMATCH[1]} ${BASH_REMATCH[2]} ${BASH_REMATCH[4]:-TR}"
               else echo "stylist-index-discovery: slug must be list, approve-<host>[:<CC>] or reject-<host>[:<CC>]"; exit 1; fi ;;
             index-probe)
-              if [ -n "$SLUG" ]; then [[ "$SLUG" =~ ^[A-Za-z]{2}(,[A-Za-z]{2}){0,10}$ ]] || { echo "stylist-index-probe: slug must be a country list like TR,GB"; exit 1; }; sub="index-probe ${SLUG//,/ }"; fi ;;
+              if [ -n "$SLUG" ]; then [[ "$SLUG" =~ ^([A-Za-z]{2}(,[A-Za-z]{2}){0,10}|sitemaps(,[a-z][a-z_]{2,30}){0,20})$ ]] || { echo "stylist-index-probe: slug must be a country list like TR,GB, or sitemaps[,store,...]"; exit 1; }; sub="index-probe ${SLUG//,/ }"; fi ;;
           esac
           # the script of the given ref when its archive is already on the box (a deploy-dry/deploy sent it), else the deployed one
           ref12="${REF:0:12}"; [[ "$ref12" =~ ^[0-9a-f]{12}$ ]] || ref12=none
