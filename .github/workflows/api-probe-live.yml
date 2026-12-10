@@ -1,0 +1,33 @@
+name: API probe live
+run-name: "API probe live ${{ inputs.repo }} ${{ inputs.ref }}"
+# Outside-in security and robustness probe of the LIVE Selfsame API (https://api.getselfsame.com) from a GitHub runner.
+# Runs ops/tests/live-api-probe.sh from the app repo. Anon key only (public by nature, masked by GitHub). The repo is public:
+# the script prints only test name, method, path, expected, got, PASS/FAIL and error codes, never response bodies.
+# About 200 requests per run; never a load test.
+on:
+  workflow_dispatch:
+    inputs:
+      repo: { description: "App repo holding ops/tests/live-api-probe.sh", type: string, default: "oguzzkhrmnn/kombin" }
+      ref: { description: "Branch, tag or sha of the app repo", type: string, required: true }
+      base: { description: "API base URL", type: string, default: "https://api.getselfsame.com" }
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+          token: ${{ secrets.SOURCE_TOKEN }}
+          path: app
+          sparse-checkout: ops/tests
+      - name: Probe
+        env:
+          SELFSAME_ANON_KEY: ${{ secrets.SELFSAME_ANON_KEY }}
+          BASE: ${{ inputs.base }}
+        run: bash app/ops/tests/live-api-probe.sh "$BASE"
