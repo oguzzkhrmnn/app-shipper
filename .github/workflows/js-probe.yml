@@ -41,7 +41,7 @@ jobs:
           ENV_CONTENT: ${{ inputs.env }}
         run: |
           printf '%s\n' "$ENV_CONTENT" > .env
-          npx expo export:embed --platform ios --dev false --reset-cache --entry-file node_modules/expo-router/entry.js \
+          npx expo export:embed --platform ios --dev false --minify false --reset-cache --entry-file node_modules/expo-router/entry.js \
             --bundle-output /tmp/main.jsbundle --assets-dest /tmp/assets 2>&1 | tail -15
           wc -l /tmp/main.jsbundle
       - name: Print around lines
@@ -57,7 +57,7 @@ jobs:
               print(f'=== {ln}:{col} (len {len(s)})')
               print(s[max(0, col - 400): col + 400])
               # nearest module header above
-              for k in range(ln - 1, max(0, ln - 4000), -1):
+              for k in range(min(ln - 1, len(L) - 1), max(0, ln - 4000), -1):
                   if L[k].startswith('__d(') or '__d(function' in L[k][:40]:
                       print(f'--- module header at line {k+1}: {L[k][:200]}'); break
           PY
