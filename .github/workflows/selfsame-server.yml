@@ -183,7 +183,7 @@ jobs:
             exit 0
           fi
           ssh box "s=/opt/selfsame/build/$ref12/ops/scripts/stylist-switch.sh; [ -x \$s ] || s=/opt/selfsame/bin/scripts/stylist-switch.sh; \$s $sub" </dev/null
-      - name: Render probe (P98 path D: headless Chromium in a throwaway container; status / wall / price yes-no only)
+      - name: "Render probe (P98 path D, headless Chromium in a throwaway container, status / wall / price yes-no only)"
         if: ${{ inputs.action == 'render-probe' }}
         env:
           REF: ${{ inputs.ref }}
