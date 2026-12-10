@@ -10,6 +10,7 @@ on:
       env: { description: ".env content", type: string, default: "EXPO_PUBLIC_DATA_SOURCE=mock" }
       lines: { description: "line:col pairs, space separated", type: string, default: "" }
       tsc: { type: boolean, default: true }
+      grep: { description: "print bundle lines containing this text (+ the module header path hint)", type: string, default: "" }
 
 permissions:
   contents: read
@@ -47,6 +48,7 @@ jobs:
       - name: Print around lines
         env:
           LINES: ${{ inputs.lines }}
+          GREP: ${{ inputs.grep }}
         run: |
           python3 - <<'PY'
           import os
@@ -60,4 +62,17 @@ jobs:
               for k in range(min(ln - 1, len(L) - 1), max(0, ln - 4000), -1):
                   if L[k].startswith('__d(') or '__d(function' in L[k][:40]:
                       print(f'--- module header at line {k+1}: {L[k][:200]}'); break
+              pass
+          g = os.environ.get('GREP', '')
+          if g:
+              for i, s in enumerate(L):
+                  if g in s:
+                      print(f'### {i+1}: {s.strip()[:300]}')
+                      for k in range(i, max(0, i - 6000), -1):
+                          if L[k].startswith('__d('):
+                              # the module's own file path is in the __d(...) closing line: find it
+                              for j in range(i, min(len(L), i + 20000)):
+                                  if L[j].startswith('},') and '"' in L[j]:
+                                      print('    module end:', L[j][:200]); break
+                              break
           PY
