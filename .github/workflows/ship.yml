@@ -52,6 +52,10 @@ on:
         description: Google Play hesap profili (boş = varsayılan)
         type: string
         default: ""
+      ship_file:
+        description: Repodaki ship dosyası (boş = ship.json). Örn. ship.beta.json; yalnız ship.<ad>.json biçimi kabul edilir
+        type: string
+        default: ""
 
 concurrency:
   group: ship-${{ inputs.repo }}-${{ inputs.platforms }}
@@ -96,6 +100,8 @@ jobs:
         env:
           REPO: ${{ inputs.repo }}
           BUNDLE_TAG: ${{ inputs.bundle_tag }}
+          SHIP_FILE: ${{ inputs.ship_file }}
+          REF_NAME: ${{ inputs.ref }}
         run: bash shipper/scripts/detect.sh app "${{ inputs.app_path }}"
 
   android:
@@ -183,6 +189,8 @@ jobs:
       - name: Prepare
         env:
           ENV_CONTENT: ${{ secrets[format('ENV_{0}', needs.detect.outputs.slug)] }}
+          # yalnız ship_file verildiğinde (ör. ship.beta.json) ship dosyasının prepare komutuna geçer; varsayılan akış değişmez
+          SELFSAME_ANON_KEY: ${{ inputs.ship_file != '' && secrets.SELFSAME_ANON_KEY || '' }}
         run: bash "$SHIPPER/scripts/prepare.sh" android
 
       - name: Signing + version
@@ -372,6 +380,8 @@ jobs:
       - name: Prepare
         env:
           ENV_CONTENT: ${{ secrets[format('ENV_{0}', needs.detect.outputs.slug)] }}
+          # yalnız ship_file verildiğinde (ör. ship.beta.json) ship dosyasının prepare komutuna geçer; varsayılan akış değişmez
+          SELFSAME_ANON_KEY: ${{ inputs.ship_file != '' && secrets.SELFSAME_ANON_KEY || '' }}
         run: bash "$SHIPPER/scripts/prepare.sh" ios
 
       - name: Detect Xcode project

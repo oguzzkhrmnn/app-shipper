@@ -2,7 +2,7 @@
 # Kaynak repoda mobil uygulamayı bulur ve tipini belirler.
 # usage: detect.sh <checkout_dir> [app_path]   → $GITHUB_OUTPUT'a yazar
 #
-# Otomatik tespit yetmezse proje reposunun köküne ship.json koy (hepsi opsiyonel):
+# Otomatik tespit yetmezse proje reposunun köküne ship.json koy (hepsi opsiyonel; env SHIP_FILE ile ship.<ad>.json da okunabilir, ör. ship.beta.json):
 # { "appPath": "frontend", "prepare": "npm run build:mobile",
 #   "android": { "dir": "android", "task": "bundleRelease" },
 #   "ios": { "dir": "ios/App", "scheme": "App" },
@@ -26,7 +26,16 @@ fi
 cd "$1"
 ROOT="$(pwd)"
 
-cfg() { if [ -f "$ROOT/ship.json" ]; then jq -r "$1 // empty" "$ROOT/ship.json"; fi; }
+# Hangi ship dosyası okunur: varsayılan ship.json. SHIP_FILE (workflow girdisi ship_file) ship.json, ship.<ad>.json biçiminde olmalı (yol gezintisi yok);
+# verilmişse ve repoda yoksa build başlamadan hata verir (sessizce varsayılana düşmez).
+SHIP_FILE="${SHIP_FILE:-ship.json}"
+case "$SHIP_FILE" in
+  ship.json) ;;
+  ship.*.json) case "${SHIP_FILE#ship.}" in *[!A-Za-z0-9._-]*|*..*) echo "::error::ship_file geçersiz: $SHIP_FILE"; exit 1 ;; esac ;;
+  *) echo "::error::ship_file ship.json veya ship.<ad>.json olmalı: $SHIP_FILE"; exit 1 ;;
+esac
+if [ "$SHIP_FILE" != ship.json ] && [ ! -f "$ROOT/$SHIP_FILE" ]; then echo "::error::$SHIP_FILE repoda yok (ref: ${REF_NAME:-?})"; exit 1; fi
+cfg() { if [ -f "$ROOT/$SHIP_FILE" ]; then jq -r "$1 // empty" "$ROOT/$SHIP_FILE"; fi; }
 REQ_PATH="${2:-}"; [ -z "$REQ_PATH" ] && REQ_PATH="$(cfg .appPath)"
 CFG_ANDROID_DIR="$(cfg .android.dir)"; CFG_IOS_DIR="$(cfg .ios.dir)"
 
