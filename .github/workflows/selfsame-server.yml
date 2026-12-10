@@ -169,6 +169,12 @@ jobs:
           sub="${ACTION#apple-}"
           case "$sub" in status|on|off) ;; *) echo "bad action"; exit 1 ;; esac
           ssh box "/opt/selfsame/bin/scripts/apple-signin.sh $sub" </dev/null
+      - name: Repo secrets present (names only, never values)
+        if: ${{ inputs.action == 'status' }}
+        env:
+          A: ${{ secrets.SELFSAME_ANON_KEY }}
+        run: |
+          echo "SELFSAME_ANON_KEY is $([ -n "$A" ] && echo set || echo missing)"
       - name: Prod check (read-only)
         if: ${{ inputs.action == 'prod-check' }}
         env:
