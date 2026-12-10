@@ -13,6 +13,10 @@ on:
       limit:
         type: string
         default: "5"
+      crashes:
+        description: Also print the newest TestFlight crash reports (read-only)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -29,6 +33,7 @@ jobs:
           ASC_PRIVATE_KEY: ${{ secrets.ASC_PRIVATE_KEY }}
           APP_ID: ${{ inputs.app_id }}
           LIMIT: ${{ inputs.limit }}
+          CRASHES: ${{ inputs.crashes }}
         run: |
           pip install --quiet pyjwt cryptography requests
           python3 - <<'PY'
@@ -53,4 +58,15 @@ jobs:
               lines.append(f"| {pv.get('version','?')} | {a.get('version')} | {a.get('uploadedDate')} | {a.get('processingState')} | {bd.get('internalBuildState')} | {a.get('usesNonExemptEncryption')} |")
           out = "\n".join(lines); print(out)
           open(os.environ["GITHUB_STEP_SUMMARY"], "a").write("### Newest builds\n\n" + out + "\n")
+          if os.environ.get("CRASHES") == "true":
+              c = requests.get(f"https://api.appstoreconnect.apple.com/v1/apps/{os.environ['APP_ID']}/betaFeedbackCrashSubmissions", headers=h, params={"limit": "5", "sort": "-createdDate"})
+              print("crash submissions HTTP", c.status_code)
+              if c.ok:
+                  for s in c.json().get("data", []):
+                      a = s["attributes"]
+                      print("=== crash", a.get("createdDate"), "build", a.get("buildBundleId"), a.get("deviceModel"), a.get("osVersion"), "comment:", a.get("comment"))
+                      lg = requests.get(f"https://api.appstoreconnect.apple.com/v1/betaFeedbackCrashSubmissions/{s['id']}/crashLog", headers=h)
+                      if lg.ok: print((lg.json().get("data", {}).get("attributes", {}).get("logText") or "")[:12000])
+                      else: print("crashLog HTTP", lg.status_code, lg.text[:300])
+              else: print(c.text[:500])
           PY
