@@ -161,7 +161,7 @@ jobs:
           REF: ${{ inputs.ref }}
         run: |
           sub="${ACTION#stylist-}"
-          case "$sub" in status|check|on|off) ;; *) echo "bad action"; exit 1 ;; esac
+          case "$sub" in status|check|on|off|stores) ;; *) echo "bad action"; exit 1 ;; esac
           # the script of the given ref when its archive is already on the box (a deploy-dry/deploy sent it), else the deployed one
           ref12="${REF:0:12}"; [[ "$ref12" =~ ^[0-9a-f]{12}$ ]] || ref12=none
           ssh box "s=/opt/selfsame/build/$ref12/ops/scripts/stylist-switch.sh; [ -x \$s ] || s=/opt/selfsame/bin/scripts/stylist-switch.sh; \$s $sub" </dev/null
