@@ -29,7 +29,7 @@ on:
       ref: { description: "commit sha of the app repo (40 hex digits for every action that sends source)", type: string, required: true }
       action:
         type: choice
-        options: [status, bootstrap, deploy-dry, deploy, migrate, prod-check, units, caddy, stylist-status, stylist-check, stylist-on, stylist-off, stylist-stores, ai-status, ai-real, ai-off, anon-key, apple-status, apple-on, apple-off, looks-dry, looks-sync, looks-pause]
+        options: [status, bootstrap, deploy-dry, deploy, migrate, prod-check, units, caddy, stylist-status, stylist-check, stylist-on, stylist-off, stylist-stores, stylist-recent, ai-status, ai-real, ai-off, anon-key, apple-status, apple-on, apple-off, looks-dry, looks-sync, looks-pause]
         default: status
       slug: { description: "looks-pause only: the slug of the card to pause (lower-case letters, digits, single hyphens)", type: string, default: "" }
       domain: { description: "apex domain, e.g. getselfsame.com (api.<domain> is the API host). Used by deploy-dry/deploy when .env is created, and by caddy", type: string, default: "" }
@@ -161,7 +161,7 @@ jobs:
           REF: ${{ inputs.ref }}
         run: |
           sub="${ACTION#stylist-}"
-          case "$sub" in status|check|on|off|stores) ;; *) echo "bad action"; exit 1 ;; esac
+          case "$sub" in status|check|on|off|stores|recent) ;; *) echo "bad action"; exit 1 ;; esac
           # the script of the given ref when its archive is already on the box (a deploy-dry/deploy sent it), else the deployed one
           ref12="${REF:0:12}"; [[ "$ref12" =~ ^[0-9a-f]{12}$ ]] || ref12=none
           ssh box "s=/opt/selfsame/build/$ref12/ops/scripts/stylist-switch.sh; [ -x \$s ] || s=/opt/selfsame/bin/scripts/stylist-switch.sh; \$s $sub" </dev/null
