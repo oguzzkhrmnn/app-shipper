@@ -35,7 +35,7 @@ on:
         type: choice
         options: [status, bootstrap, deploy-dry, deploy, migrate, prod-check, units, caddy, stylist-status, stylist-check, stylist-on, stylist-off, stylist-stores, stylist-recent, stylist-eval, smoke-live, smoke-live-nollm, ai-status, ai-real, ai-off, anon-key, apple-status, apple-on, apple-off, looks-dry, looks-sync, looks-pause]
         default: status
-      slug: { description: "looks-pause only: the slug of the card to pause (lower-case letters, digits, single hyphens)", type: string, default: "" }
+      slug: { description: "looks-pause: the slug of the card to pause (lower-case letters, digits, single hyphens); stylist-eval: optional group ids like A,B,F", type: string, default: "" }
       domain: { description: "apex domain, e.g. getselfsame.com (api.<domain> is the API host). Used by deploy-dry/deploy when .env is created, and by caddy", type: string, default: "" }
 
 permissions:
@@ -163,14 +163,17 @@ jobs:
         env:
           ACTION: ${{ inputs.action }}
           REF: ${{ inputs.ref }}
+          SLUG: ${{ inputs.slug }}
         run: |
           sub="${ACTION#stylist-}"
           case "$sub" in status|check|on|off|stores|recent|eval) ;; *) echo "bad action"; exit 1 ;; esac
           # the script of the given ref when its archive is already on the box (a deploy-dry/deploy sent it), else the deployed one
           ref12="${REF:0:12}"; [[ "$ref12" =~ ^[0-9a-f]{12}$ ]] || ref12=none
           if [ "$sub" = eval ]; then
+            # optional: the slug input holds group ids, e.g. A,B,F (capital letters, commas); empty = all groups
+            groups=""; if [ -n "$SLUG" ]; then [[ "$SLUG" =~ ^[A-Z](,[A-Z]){0,9}$ ]] || { echo "bad group list in slug"; exit 1; }; groups="$SLUG"; fi
             # the eval script and its scenario file come from the ref's build dir ONLY (a deploy-dry sent it); there is no deployed copy to fall back to
-            ssh box "s=/opt/selfsame/build/$ref12/ops/scripts/stylist-live-eval.sh; [ -x \$s ] || { echo 'no build dir for this ref: run deploy-dry with the same sha first'; exit 1; }; \$s run" </dev/null
+            ssh box "s=/opt/selfsame/build/$ref12/ops/scripts/stylist-live-eval.sh; [ -x \$s ] || { echo 'no build dir for this ref: run deploy-dry with the same sha first'; exit 1; }; \$s run $groups" </dev/null
             exit 0
           fi
           ssh box "s=/opt/selfsame/build/$ref12/ops/scripts/stylist-switch.sh; [ -x \$s ] || s=/opt/selfsame/bin/scripts/stylist-switch.sh; \$s $sub" </dev/null
