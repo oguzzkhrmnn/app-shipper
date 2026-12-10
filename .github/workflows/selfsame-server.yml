@@ -35,7 +35,7 @@ on:
       ref: { description: "commit sha of the app repo (40 hex digits for every action that sends source)", type: string, required: true }
       action:
         type: choice
-        options: [status, bootstrap, deploy-dry, deploy, migrate, prod-check, units, caddy, stylist-status, stylist-check, stylist-on, stylist-off, stylist-stores, stylist-recent, stylist-limits, stylist-eval, stylist-fetch-probe, stylist-own-fetch-probe, stylist-own-fetch-list, smoke-live, smoke-live-nollm, ai-status, ai-real, ai-off, anon-key, apple-status, apple-on, apple-off, looks-dry, looks-sync, looks-pause]
+        options: [status, bootstrap, deploy-dry, deploy, migrate, prod-check, units, caddy, stylist-status, stylist-check, stylist-on, stylist-off, stylist-stores, stylist-recent, stylist-limits, stylist-eval, stylist-fetch-probe, stylist-own-fetch-probe, stylist-own-fetch-list, render-probe, smoke-live, smoke-live-nollm, ai-status, ai-real, ai-off, anon-key, apple-status, apple-on, apple-off, looks-dry, looks-sync, looks-pause]
         default: status
       slug: { description: "looks-pause: the slug of the card to pause (lower-case letters, digits, single hyphens); stylist-eval: optional group ids like A,B,F", type: string, default: "" }
       domain: { description: "apex domain, e.g. getselfsame.com (api.<domain> is the API host). Used by deploy-dry/deploy when .env is created, and by caddy", type: string, default: "" }
@@ -183,6 +183,13 @@ jobs:
             exit 0
           fi
           ssh box "s=/opt/selfsame/build/$ref12/ops/scripts/stylist-switch.sh; [ -x \$s ] || s=/opt/selfsame/bin/scripts/stylist-switch.sh; \$s $sub" </dev/null
+      - name: Render probe (P98 path D: headless Chromium in a throwaway container; status / wall / price yes-no only)
+        if: ${{ inputs.action == 'render-probe' }}
+        env:
+          REF: ${{ inputs.ref }}
+        run: |
+          ref12="${REF:0:12}"; [[ "$ref12" =~ ^[0-9a-f]{12}$ ]] || { echo "bad ref"; exit 1; }
+          ssh box "s=/opt/selfsame/build/$ref12/ops/scripts/stylist-render-probe.sh; [ -x \$s ] || { echo 'no build dir for this ref: deploy-dry it first'; exit 1; }; \$s" </dev/null
       - name: Live smoke test (throwaway user; prints only step, status, ok/FAIL, ms, error code)
         if: ${{ inputs.action == 'smoke-live' || inputs.action == 'smoke-live-nollm' }}
         env:
