@@ -51,7 +51,7 @@ jobs:
           GREP: ${{ inputs.grep }}
         run: |
           python3 - <<'PY'
-          import os
+          import os, re
           L = open('/tmp/main.jsbundle', encoding='utf-8', errors='replace').read().split('\n')
           for pair in os.environ.get('LINES', '').split():
               ln, col = (pair.split(':') + ['1'])[:2]; ln, col = int(ln), int(col)
@@ -66,7 +66,7 @@ jobs:
           g = os.environ.get('GREP', '')
           if g:
               for i, s in enumerate(L):
-                  if g in s:
+                  if re.search(g, s):
                       print(f'### {i+1}: {s.strip()[:300]}')
                       for k in range(i, max(0, i - 6000), -1):
                           if L[k].startswith('__d('):
