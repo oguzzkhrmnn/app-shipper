@@ -189,8 +189,8 @@ jobs:
       - name: Prepare
         env:
           ENV_CONTENT: ${{ secrets[format('ENV_{0}', needs.detect.outputs.slug)] }}
-          # yalnız ship_file verildiğinde (ör. ship.beta.json) ship dosyasının prepare komutuna geçer; varsayılan akış değişmez
-          SELFSAME_ANON_KEY: ${{ inputs.ship_file != '' && secrets.SELFSAME_ANON_KEY || '' }}
+          # Selfsame gerçek sunucu build’leri için (ship.json/ship.beta.json); başka repolarda boş kalır ve kullanılmaz
+          SELFSAME_ANON_KEY: ${{ secrets.SELFSAME_ANON_KEY }}
         run: bash "$SHIPPER/scripts/prepare.sh" android
 
       - name: Signing + version
@@ -380,8 +380,8 @@ jobs:
       - name: Prepare
         env:
           ENV_CONTENT: ${{ secrets[format('ENV_{0}', needs.detect.outputs.slug)] }}
-          # yalnız ship_file verildiğinde (ör. ship.beta.json) ship dosyasının prepare komutuna geçer; varsayılan akış değişmez
-          SELFSAME_ANON_KEY: ${{ inputs.ship_file != '' && secrets.SELFSAME_ANON_KEY || '' }}
+          # Selfsame gerçek sunucu build’leri için (ship.json/ship.beta.json); başka repolarda boş kalır ve kullanılmaz
+          SELFSAME_ANON_KEY: ${{ secrets.SELFSAME_ANON_KEY }}
         run: bash "$SHIPPER/scripts/prepare.sh" ios
 
       - name: Detect Xcode project
