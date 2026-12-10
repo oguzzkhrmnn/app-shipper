@@ -24,6 +24,8 @@ run-name: "Selfsame server ${{ inputs.action }} @ ${{ inputs.ref }}"
 #   stylist-shopping-check   (P100) stylist-switch.sh shopping-check of the given ref (deploy-dry it first): ONE Google Shopping task through DataForSEO (~0.002 USD)
 #                            with the .env credentials (curl -K - on stdin, never printed); prints only HTTP status, task status, result count and cost
 #   stylist-shopping-on / stylist-shopping-off   (P100) ops.config stylist.shopping_enabled true / false (on refuses without the DataForSEO credentials)
+#   stylist-tester   (S1) stylist-switch.sh tester add|remove|list me (input slug: add-me | remove-me | list): the owner's account (the oldest real auth user) joins or leaves ops.config
+#               stylist.unlimited_user_ids (no per-person daily message cap / spend guard). Prints only ok / not found and counts, never an address or an id (this repo and its logs are PUBLIC)
 #   smoke-live  ops/scripts/smoke-live.sh of the given ref (deploy-dry that sha first): a throwaway user walks the real-mode app flows
 #               through https://api.<domain>, ONE real Stilist message included (a few cents); prints only step, status, ok/FAIL, ms,
 #               error code; the user is always deleted. smoke-live-nollm: the same without the Stilist message
@@ -41,9 +43,9 @@ on:
       ref: { description: "commit sha of the app repo (40 hex digits for every action that sends source)", type: string, required: true }
       action:
         type: choice
-        options: [status, bootstrap, deploy-dry, deploy, migrate, prod-check, units, caddy, stylist-status, stylist-check, stylist-on, stylist-off, stylist-stores, stylist-recent, stylist-limits, stylist-eval, stylist-fetch-probe, stylist-own-fetch-probe, stylist-own-fetch-list, stylist-reader-probe, stylist-reader-shape, stylist-shopping-check, stylist-shopping-on, stylist-shopping-off, render-probe, smoke-live, smoke-live-nollm, ai-status, ai-real, ai-off, anon-key, apple-status, apple-on, apple-off, looks-dry, looks-sync, looks-pause]
+        options: [status, bootstrap, deploy-dry, deploy, migrate, prod-check, units, caddy, stylist-status, stylist-check, stylist-on, stylist-off, stylist-stores, stylist-recent, stylist-limits, stylist-eval, stylist-fetch-probe, stylist-own-fetch-probe, stylist-own-fetch-list, stylist-reader-probe, stylist-reader-shape, stylist-shopping-check, stylist-shopping-on, stylist-shopping-off, stylist-tester, render-probe, smoke-live, smoke-live-nollm, ai-status, ai-real, ai-off, anon-key, apple-status, apple-on, apple-off, looks-dry, looks-sync, looks-pause]
         default: status
-      slug: { description: "looks-pause: the slug of the card to pause (lower-case letters, digits, single hyphens); stylist-eval: optional group ids like A,B,F", type: string, default: "" }
+      slug: { description: "stylist-tester: add-me | remove-me | list; looks-pause: the slug of the card to pause (lower-case letters, digits, single hyphens); stylist-eval: optional group ids like A,B,F", type: string, default: "" }
       domain: { description: "apex domain, e.g. getselfsame.com (api.<domain> is the API host). Used by deploy-dry/deploy when .env is created, and by caddy", type: string, default: "" }
 
 permissions:
@@ -174,9 +176,13 @@ jobs:
           SLUG: ${{ inputs.slug }}
         run: |
           sub="${ACTION#stylist-}"
-          case "$sub" in status|check|on|off|stores|recent|limits|eval|fetch-probe|own-fetch-probe|own-fetch-list|reader-probe|reader-shape|shopping-check|shopping-on|shopping-off) ;; *) echo "bad action"; exit 1 ;; esac
+          case "$sub" in status|check|on|off|stores|recent|limits|eval|fetch-probe|own-fetch-probe|own-fetch-list|reader-probe|reader-shape|shopping-check|shopping-on|shopping-off|tester) ;; *) echo "bad action"; exit 1 ;; esac
           # the script of the given ref when its archive is already on the box (a deploy-dry/deploy sent it), else the deployed one
           ref12="${REF:0:12}"; [[ "$ref12" =~ ^[0-9a-f]{12}$ ]] || ref12=none
+          if [ "$sub" = tester ]; then
+            # fixed words only: the slug picks one of three; nothing from the input reaches the remote shell except these literals
+            case "$SLUG" in add-me) sub="tester add me" ;; remove-me) sub="tester remove me" ;; list|"") sub="tester list me" ;; *) echo "stylist-tester: slug must be add-me, remove-me or list"; exit 1 ;; esac
+          fi
           if [ "$sub" = eval ] || [ "$sub" = fetch-probe ]; then
             # eval: the slug input may hold group ids, e.g. A,B,F (capital letters, commas); empty = all groups. fetch-probe: one tiny call per store page.
             args="fetch-probe"
