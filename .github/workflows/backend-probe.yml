@@ -48,4 +48,4 @@ jobs:
       - name: Tests
         env:
           TESTS: ${{ inputs.tests }}
-        run: npx vitest run --maxWorkers=1 $TESTS 2>&1 | tail -250
+        run: npx vitest run --maxWorkers=1 $TESTS 2>&1 | tail -1500
