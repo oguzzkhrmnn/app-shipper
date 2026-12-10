@@ -15,6 +15,7 @@ run-name: "Selfsame server ${{ inputs.action }} @ ${{ inputs.ref }}"
 #   migrate     send the sha; migrate.sh --check, then apply
 # (no 'logs' action: this repo is public, so Actions logs are public; read container logs over ssh from the owner's Mac)
 #   prod-check  send the sha; ops/prod-check.sh --expect-off
+#   ai-status / ai-real / ai-off  ops/scripts/ai-switch.sh status|real|off (image-analysis switches; never touches provider_mode, paid calls or HF)
 #   units       sudo selfsame-provision units (systemd timers; run after the first successful deploy)
 #   caddy       sudo selfsame-provision caddy <domain> (needs the `domain` input; DNS for api.<domain> first)
 on:
@@ -24,7 +25,7 @@ on:
       ref: { description: "commit sha of the app repo (40 hex digits for every action that sends source)", type: string, required: true }
       action:
         type: choice
-        options: [status, bootstrap, deploy-dry, deploy, migrate, prod-check, units, caddy, stylist-status, stylist-check, stylist-on, stylist-off, anon-key, apple-status, apple-on, apple-off]
+        options: [status, bootstrap, deploy-dry, deploy, migrate, prod-check, units, caddy, stylist-status, stylist-check, stylist-on, stylist-off, ai-status, ai-real, ai-off, anon-key, apple-status, apple-on, apple-off]
         default: status
       domain: { description: "apex domain, e.g. getselfsame.com (api.<domain> is the API host). Used by deploy-dry/deploy when .env is created, and by caddy", type: string, default: "" }
 
@@ -155,6 +156,17 @@ jobs:
           # the script of the given ref when its archive is already on the box (a deploy-dry/deploy sent it), else the deployed one
           ref12="${REF:0:12}"; [[ "$ref12" =~ ^[0-9a-f]{12}$ ]] || ref12=none
           ssh box "s=/opt/selfsame/build/$ref12/ops/scripts/stylist-switch.sh; [ -x \$s ] || s=/opt/selfsame/bin/scripts/stylist-switch.sh; \$s $sub" </dev/null
+      - name: AI analysis switch (status / real / off; scripts of the deployed sha)
+        if: ${{ startsWith(inputs.action, 'ai-') }}
+        env:
+          ACTION: ${{ inputs.action }}
+          REF: ${{ inputs.ref }}
+        run: |
+          sub="${ACTION#ai-}"
+          case "$sub" in status|real|off) ;; *) echo "bad action"; exit 1 ;; esac
+          # the script of the given ref when its archive is already on the box (a deploy-dry/deploy sent it), else the deployed one
+          ref12="${REF:0:12}"; [[ "$ref12" =~ ^[0-9a-f]{12}$ ]] || ref12=none
+          ssh box "s=/opt/selfsame/build/$ref12/ops/scripts/ai-switch.sh; [ -x \$s ] || s=/opt/selfsame/bin/scripts/ai-switch.sh; \$s $sub" </dev/null
       - name: Anon key (public by design; it ships inside every app build)
         if: ${{ inputs.action == 'anon-key' }}
         run: |
