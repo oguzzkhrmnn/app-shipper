@@ -21,6 +21,9 @@ run-name: "Selfsame server ${{ inputs.action }} @ ${{ inputs.ref }}"
 #   stylist-reader-probe     (P99) stylist-switch.sh reader-probe of the given ref (deploy-dry it first): runs that build's own store readers (H&M, Hepsiburada,
 #                            Beymen, Zara) for 2 queries each in a throwaway read-only container; prints store, query, item/priced counts, ms, result class only
 #   stylist-reader-shape     (P99) stylist-switch.sh reader-shape: robots verdicts, key names, link counts and masked shapes of the pages those readers use. No bodies
+#   stylist-shopping-check   (P100) stylist-switch.sh shopping-check of the given ref (deploy-dry it first): ONE Google Shopping task through DataForSEO (~0.002 USD)
+#                            with the .env credentials (curl -K - on stdin, never printed); prints only HTTP status, task status, result count and cost
+#   stylist-shopping-on / stylist-shopping-off   (P100) ops.config stylist.shopping_enabled true / false (on refuses without the DataForSEO credentials)
 #   smoke-live  ops/scripts/smoke-live.sh of the given ref (deploy-dry that sha first): a throwaway user walks the real-mode app flows
 #               through https://api.<domain>, ONE real Stilist message included (a few cents); prints only step, status, ok/FAIL, ms,
 #               error code; the user is always deleted. smoke-live-nollm: the same without the Stilist message
@@ -38,7 +41,7 @@ on:
       ref: { description: "commit sha of the app repo (40 hex digits for every action that sends source)", type: string, required: true }
       action:
         type: choice
-        options: [status, bootstrap, deploy-dry, deploy, migrate, prod-check, units, caddy, stylist-status, stylist-check, stylist-on, stylist-off, stylist-stores, stylist-recent, stylist-limits, stylist-eval, stylist-fetch-probe, stylist-own-fetch-probe, stylist-own-fetch-list, stylist-reader-probe, stylist-reader-shape, render-probe, smoke-live, smoke-live-nollm, ai-status, ai-real, ai-off, anon-key, apple-status, apple-on, apple-off, looks-dry, looks-sync, looks-pause]
+        options: [status, bootstrap, deploy-dry, deploy, migrate, prod-check, units, caddy, stylist-status, stylist-check, stylist-on, stylist-off, stylist-stores, stylist-recent, stylist-limits, stylist-eval, stylist-fetch-probe, stylist-own-fetch-probe, stylist-own-fetch-list, stylist-reader-probe, stylist-reader-shape, stylist-shopping-check, stylist-shopping-on, stylist-shopping-off, render-probe, smoke-live, smoke-live-nollm, ai-status, ai-real, ai-off, anon-key, apple-status, apple-on, apple-off, looks-dry, looks-sync, looks-pause]
         default: status
       slug: { description: "looks-pause: the slug of the card to pause (lower-case letters, digits, single hyphens); stylist-eval: optional group ids like A,B,F", type: string, default: "" }
       domain: { description: "apex domain, e.g. getselfsame.com (api.<domain> is the API host). Used by deploy-dry/deploy when .env is created, and by caddy", type: string, default: "" }
@@ -171,7 +174,7 @@ jobs:
           SLUG: ${{ inputs.slug }}
         run: |
           sub="${ACTION#stylist-}"
-          case "$sub" in status|check|on|off|stores|recent|limits|eval|fetch-probe|own-fetch-probe|own-fetch-list|reader-probe|reader-shape) ;; *) echo "bad action"; exit 1 ;; esac
+          case "$sub" in status|check|on|off|stores|recent|limits|eval|fetch-probe|own-fetch-probe|own-fetch-list|reader-probe|reader-shape|shopping-check|shopping-on|shopping-off) ;; *) echo "bad action"; exit 1 ;; esac
           # the script of the given ref when its archive is already on the box (a deploy-dry/deploy sent it), else the deployed one
           ref12="${REF:0:12}"; [[ "$ref12" =~ ^[0-9a-f]{12}$ ]] || ref12=none
           if [ "$sub" = eval ] || [ "$sub" = fetch-probe ]; then
