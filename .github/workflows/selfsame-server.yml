@@ -24,7 +24,7 @@ on:
       ref: { description: "commit sha of the app repo (40 hex digits for every action that sends source)", type: string, required: true }
       action:
         type: choice
-        options: [status, bootstrap, deploy-dry, deploy, migrate, prod-check, units, caddy, stylist-status, stylist-on, stylist-off]
+        options: [status, bootstrap, deploy-dry, deploy, migrate, prod-check, units, caddy, stylist-status, stylist-check, stylist-on, stylist-off]
         default: status
       domain: { description: "apex domain, e.g. getselfsame.com (api.<domain> is the API host). Used by deploy-dry/deploy when .env is created, and by caddy", type: string, default: "" }
 
@@ -150,7 +150,7 @@ jobs:
           ACTION: ${{ inputs.action }}
         run: |
           sub="${ACTION#stylist-}"
-          case "$sub" in status|on|off) ;; *) echo "bad action"; exit 1 ;; esac
+          case "$sub" in status|check|on|off) ;; *) echo "bad action"; exit 1 ;; esac
           ssh box "/opt/selfsame/bin/scripts/stylist-switch.sh $sub" </dev/null
       - name: Prod check (read-only)
         if: ${{ inputs.action == 'prod-check' }}
