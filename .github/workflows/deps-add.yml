@@ -2,6 +2,8 @@ name: Deps add
 run-name: "Deps add ${{ inputs.repo }}@${{ inputs.branch }}: ${{ inputs.packages }}"
 # Adds packages to an Expo app with `npx expo install` (SDK-compatible versions) and pushes package.json + package-lock.json
 # back to the given branch. For agents whose own npm has no network. Never pushes to master/main.
+# SOURCE_TOKEN may be read-only: then the push fails softly and the two files come as the run's artifact "deps"
+# (`gh run download <id> -R <this repo> -n deps`), to be committed by the caller.
 on:
   workflow_dispatch:
     inputs:
@@ -46,7 +48,16 @@ jobs:
           npx expo install $PACKAGES
           git --no-pager diff --stat
           git --no-pager diff package.json
+      - name: Keep the files as an artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: deps
+          path: |
+            app/package.json
+            app/package-lock.json
+          retention-days: 3
       - name: Commit and push
+        continue-on-error: true
         working-directory: app
         env:
           PACKAGES: ${{ inputs.packages }}
