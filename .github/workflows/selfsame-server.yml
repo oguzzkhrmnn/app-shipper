@@ -13,7 +13,7 @@ run-name: "Selfsame server ${{ inputs.action }} @ ${{ inputs.ref }}"
 #   deploy-dry  send the sha; gen-secrets (rehearsal shape, only when /opt/selfsame/.env is missing); deploy.sh --dry-run; migrate --check when the db runs
 #   deploy      the same, then deploy.sh --from-archive --ref <sha> --yes (real deploy, migrations included)
 #   migrate     send the sha; migrate.sh --check, then apply
-#   logs        last 200 lines of every selfsame container (these land in the Actions log)
+# (no 'logs' action: this repo is public, so Actions logs are public; read container logs over ssh from the owner's Mac)
 #   prod-check  send the sha; ops/prod-check.sh --expect-off
 #   units       sudo selfsame-provision units (systemd timers; run after the first successful deploy)
 #   caddy       sudo selfsame-provision caddy <domain> (needs the `domain` input; DNS for api.<domain> first)
@@ -24,7 +24,7 @@ on:
       ref: { description: "commit sha of the app repo (40 hex digits for every action that sends source)", type: string, required: true }
       action:
         type: choice
-        options: [status, bootstrap, deploy-dry, deploy, migrate, logs, prod-check, units, caddy]
+        options: [status, bootstrap, deploy-dry, deploy, migrate, prod-check, units, caddy]
         default: status
       domain: { description: "apex domain, e.g. getselfsame.com (api.<domain> is the API host). Used by deploy-dry/deploy when .env is created, and by caddy", type: string, default: "" }
 
@@ -143,16 +143,6 @@ jobs:
           B=/opt/selfsame/build/${1:0:12}
           "$B/ops/scripts/migrate.sh" --dir "$B/supabase/migrations" --tests "$B/supabase/tests" --check </dev/null
           "$B/ops/scripts/migrate.sh" --dir "$B/supabase/migrations" </dev/null
-          REMOTE
-      - name: Logs (last 200 lines per container)
-        if: ${{ inputs.action == 'logs' }}
-        run: |
-          ssh box bash -s <<'REMOTE'
-          set -uo pipefail
-          for c in $(docker ps -a --filter 'name=^selfsame-' --format '{{.Names}}' | sort); do
-            echo "===== $c ($(docker inspect -f '{{.State.Status}} restarts={{.RestartCount}}' "$c"))"
-            docker logs --tail 200 "$c" 2>&1
-          done
           REMOTE
       - name: Prod check (read-only)
         if: ${{ inputs.action == 'prod-check' }}
