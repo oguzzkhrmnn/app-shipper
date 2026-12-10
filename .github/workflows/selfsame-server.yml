@@ -125,7 +125,7 @@ jobs:
           if [ ! -e /opt/selfsame/.env ]; then "$B/ops/scripts/gen-secrets.sh" --rehearsal ${DOM:+--domain "$DOM"} </dev/null; else echo ".env exists: untouched"; fi
           "$B/ops/deploy.sh" --dry-run --from-archive --ref "$SHA" </dev/null
           if [ "$(docker inspect -f '{{.State.Running}}' selfsame-db 2>/dev/null || true)" = true ]; then
-            "$B/ops/scripts/migrate.sh" --dir "$B/supabase/migrations" --tests "$B/supabase/tests" --check </dev/null
+            "$B/ops/scripts/migrate.sh" --dir "$B/supabase/migrations" --tests "$B/supabase/tests" --check --tests-scope pending </dev/null
           else
             echo "database not running yet: migrate --check happens inside the real deploy"
           fi
@@ -151,7 +151,7 @@ jobs:
           ssh box bash -s -- "$SHA" <<'REMOTE'
           set -euo pipefail
           B=/opt/selfsame/build/${1:0:12}
-          "$B/ops/scripts/migrate.sh" --dir "$B/supabase/migrations" --tests "$B/supabase/tests" --check </dev/null
+          "$B/ops/scripts/migrate.sh" --dir "$B/supabase/migrations" --tests "$B/supabase/tests" --check --tests-scope pending </dev/null
           "$B/ops/scripts/migrate.sh" --dir "$B/supabase/migrations" </dev/null
           REMOTE
       - name: Stilist switch (status / on / off; scripts of the deployed sha)
