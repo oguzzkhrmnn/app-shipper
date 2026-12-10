@@ -1,0 +1,51 @@
+name: Backend probe
+run-name: "Backend probe ${{ inputs.repo }} ${{ inputs.ref }}"
+# Read-only test run for an app's services/backend (typecheck, lint, contract check, vitest/PGlite), the same steps as the
+# app repo's own CI "backend" job. Used while that repo's Actions cannot start. Uploads nothing anywhere.
+on:
+  workflow_dispatch:
+    inputs:
+      repo: { type: string, required: true }
+      ref: { type: string, required: true }
+      tests: { description: "vitest filter (file name parts, space separated); empty = whole suite", type: string, default: "" }
+      lint: { type: boolean, default: true }
+
+permissions:
+  contents: read
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      ONNXRUNTIME_NODE_INSTALL: skip
+    defaults:
+      run:
+        working-directory: app/services/backend
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+          token: ${{ secrets.SOURCE_TOKEN }}
+          path: app
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: npm ci --no-audit --no-fund
+      - name: Root packages (app files the backend tests import)
+        working-directory: app
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Typecheck
+        continue-on-error: true
+        run: npm run typecheck 2>&1 | tail -120
+      - name: Lint
+        if: ${{ inputs.lint }}
+        continue-on-error: true
+        run: npm run lint 2>&1 | tail -80
+      - name: Contract drift check
+        continue-on-error: true
+        run: npm run contract:check 2>&1 | tail -40
+      - name: Tests
+        env:
+          TESTS: ${{ inputs.tests }}
+        run: npx vitest run --maxWorkers=1 $TESTS 2>&1 | tail -250
