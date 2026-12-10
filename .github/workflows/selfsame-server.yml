@@ -1,0 +1,61 @@
+name: Selfsame server
+run-name: "Selfsame server ${{ inputs.action }} @ ${{ inputs.ref }}"
+# Runs a fixed, reviewed action on the Selfsame netcup box (deploy@62.83.183.122) over SSH.
+# The key is the owner's repo secret SELFSAME_SSH_KEY (he created it and stored it himself).
+# The host key is pinned: the run stops if the server's ED25519 fingerprint is not the one the owner saw on first login.
+on:
+  workflow_dispatch:
+    inputs:
+      repo: { type: string, default: "oguzzkhrmnn/kombin" }
+      ref: { description: "commit sha of the app repo whose ops/ scripts are used", type: string, required: true }
+      action:
+        type: choice
+        options: [status, bootstrap]
+        default: status
+
+permissions:
+  contents: read
+
+concurrency:
+  group: selfsame-server
+  cancel-in-progress: false
+
+env:
+  HOST: 62.83.183.122
+  HOST_FP: "SHA256:jK9v1Ja25CGMLxrHn2BS6hTAhqr3b2jIUBD6Q/f6Iys"
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+          token: ${{ secrets.SOURCE_TOKEN }}
+          path: app
+      - name: SSH setup (pinned host key)
+        env:
+          KEY: ${{ secrets.SELFSAME_SSH_KEY }}
+        run: |
+          set -euo pipefail
+          [ -n "$KEY" ] || { echo "SELFSAME_SSH_KEY secret is missing"; exit 1; }
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$KEY" > ~/.ssh/id_selfsame && chmod 600 ~/.ssh/id_selfsame
+          ssh-keyscan -t ed25519 -T 15 "$HOST" 2>/dev/null > /tmp/hk
+          got=$(ssh-keygen -lf /tmp/hk | awk '{print $2}')
+          [ "$got" = "$HOST_FP" ] || { echo "host key mismatch: $got"; exit 1; }
+          cp /tmp/hk ~/.ssh/known_hosts
+          printf 'Host box\n  HostName %s\n  User deploy\n  IdentityFile ~/.ssh/id_selfsame\n  IdentitiesOnly yes\n  StrictHostKeyChecking yes\n  ServerAliveInterval 30\n' "$HOST" > ~/.ssh/config
+      - name: Status (read-only)
+        if: ${{ inputs.action == 'status' }}
+        run: |
+          ssh box 'set -x; uname -a; uptime; free -m; df -h / /opt 2>/dev/null; id; ls -la /etc/ssh/sshd_config.d/; sudo -n -l 2>&1 | tail -5; command -v docker && docker version --format "{{.Server.Version}}" 2>&1; sudo -n ufw status 2>&1 | head -20; systemctl is-active fail2ban caddy 2>&1; ls -la /opt/selfsame 2>&1 | head'
+      - name: Bootstrap (idempotent)
+        if: ${{ inputs.action == 'bootstrap' }}
+        run: |
+          ssh box 'sudo -n bash -s' < app/ops/netcup/bootstrap.sh
+      - name: Clean up key
+        if: always()
+        run: rm -f ~/.ssh/id_selfsame
