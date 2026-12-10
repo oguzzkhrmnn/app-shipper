@@ -1,0 +1,62 @@
+name: Deps add
+run-name: "Deps add ${{ inputs.repo }}@${{ inputs.branch }}: ${{ inputs.packages }}"
+# Adds packages to an Expo app with `npx expo install` (SDK-compatible versions) and pushes package.json + package-lock.json
+# back to the given branch. For agents whose own npm has no network. Never pushes to master/main.
+on:
+  workflow_dispatch:
+    inputs:
+      repo: { description: "owner/repo", type: string, required: true }
+      branch: { description: "branch to update (not master/main)", type: string, required: true }
+      packages: { description: "packages, space separated (e.g. react-native-webview)", type: string, required: true }
+
+permissions:
+  contents: read
+
+jobs:
+  add:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Refuse the default branches
+        env:
+          BRANCH: ${{ inputs.branch }}
+        run: |
+          case "$BRANCH" in master|main|"") echo "::error::refusing to push to '$BRANCH'"; exit 1;; esac
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.branch }}
+          token: ${{ secrets.SOURCE_TOKEN }}
+          path: app
+          fetch-depth: 1
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - name: Install
+        working-directory: app
+        run: npm ci --no-audit --no-fund
+      - name: expo install
+        working-directory: app
+        env:
+          PACKAGES: ${{ inputs.packages }}
+        run: |
+          set -e
+          for p in $PACKAGES; do
+            case "$p" in *[!A-Za-z0-9@/._-]*) echo "::error::bad package name '$p'"; exit 1;; esac
+          done
+          npx expo install $PACKAGES
+          git --no-pager diff --stat
+          git --no-pager diff package.json
+      - name: Commit and push
+        working-directory: app
+        env:
+          PACKAGES: ${{ inputs.packages }}
+          BRANCH: ${{ inputs.branch }}
+        run: |
+          set -e
+          git config user.name "app-shipper deps-add"
+          git config user.email "deps-add@users.noreply.github.com"
+          git add package.json package-lock.json
+          if git diff --cached --quiet; then echo "nothing changed"; exit 0; fi
+          git commit -m "deps: expo install $PACKAGES"
+          git push origin "HEAD:$BRANCH"
+          git rev-parse HEAD

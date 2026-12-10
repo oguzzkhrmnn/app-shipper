@@ -11,6 +11,7 @@ on:
       lines: { description: "line:col pairs, space separated", type: string, default: "" }
       tsc: { type: boolean, default: true }
       grep: { description: "print bundle lines containing this text (+ the module header path hint)", type: string, default: "" }
+      jest: { description: "jest filter (test path parts, space separated); empty = no jest run", type: string, default: "" }
 
 permissions:
   contents: read
@@ -36,6 +37,13 @@ jobs:
         working-directory: app
         continue-on-error: true
         run: npx tsc --noEmit 2>&1 | tail -80
+      - name: Jest (only when a filter is given)
+        if: ${{ inputs.jest != '' }}
+        working-directory: app
+        continue-on-error: true
+        env:
+          JEST_FILTER: ${{ inputs.jest }}
+        run: npx jest --ci $JEST_FILTER 2>&1 | tail -300
       - name: Bundle (iOS release)
         working-directory: app
         env:
