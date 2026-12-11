@@ -51,7 +51,7 @@ on:
       ref: { description: "commit sha of the app repo (40 hex digits for every action that sends source)", type: string, required: true }
       action:
         type: choice
-        options: [status, bootstrap, deploy-dry, deploy, migrate, prod-check, units, caddy, stylist-status, stylist-check, stylist-on, stylist-off, stylist-stores, stylist-recent, stylist-limits, stylist-eval, stylist-fetch-probe, stylist-own-fetch-probe, stylist-own-fetch-list, stylist-reader-probe, stylist-reader-shape, stylist-shopping-check, stylist-shopping-on, stylist-shopping-off, stylist-tester, stylist-index-status, stylist-index-run, stylist-index-on, stylist-index-off, stylist-index-purge-images, stylist-index-country, stylist-index-discovery, stylist-index-probe, stylist-index-shopping-probe, render-probe, smoke-live, smoke-live-nollm, ai-status, ai-real, ai-off, anon-key, apple-status, apple-on, apple-off, looks-dry, looks-sync, looks-pause]
+        options: [status, bootstrap, deploy-dry, deploy, migrate, prod-check, units, caddy, stylist-status, stylist-check, stylist-on, stylist-off, stylist-stores, stylist-recent, stylist-recent-problems, stylist-limits, stylist-eval, stylist-fetch-probe, stylist-own-fetch-probe, stylist-own-fetch-list, stylist-reader-probe, stylist-reader-shape, stylist-shopping-check, stylist-shopping-on, stylist-shopping-off, stylist-tester, stylist-index-status, stylist-index-run, stylist-index-on, stylist-index-off, stylist-index-purge-images, stylist-index-country, stylist-index-discovery, stylist-index-probe, stylist-index-shopping-probe, render-probe, smoke-live, smoke-live-nollm, ai-status, ai-real, ai-off, anon-key, apple-status, apple-on, apple-off, looks-dry, looks-sync, looks-pause]
         default: status
       slug: { description: "stylist-tester: add-me | remove-me | list; stylist-limits: plan-off | plan-on (plan limits of every account); looks-pause: the slug of the card to pause (lower-case letters, digits, single hyphens); stylist-eval: optional group ids like A,B,F", type: string, default: "" }
       domain: { description: "apex domain, e.g. getselfsame.com (api.<domain> is the API host). Used by deploy-dry/deploy when .env is created, and by caddy", type: string, default: "" }
@@ -184,7 +184,7 @@ jobs:
           SLUG: ${{ inputs.slug }}
         run: |
           sub="${ACTION#stylist-}"
-          case "$sub" in status|check|on|off|stores|recent|limits|eval|fetch-probe|own-fetch-probe|own-fetch-list|reader-probe|reader-shape|shopping-check|shopping-on|shopping-off|tester|index-status|index-run|index-on|index-off|index-purge-images|index-country|index-discovery|index-probe|index-shopping-probe) ;; *) echo "bad action"; exit 1 ;; esac
+          case "$sub" in status|check|on|off|stores|recent|recent-problems|limits|eval|fetch-probe|own-fetch-probe|own-fetch-list|reader-probe|reader-shape|shopping-check|shopping-on|shopping-off|tester|index-status|index-run|index-on|index-off|index-purge-images|index-country|index-discovery|index-probe|index-shopping-probe) ;; *) echo "bad action"; exit 1 ;; esac
           # P105 index actions: the slug is checked against a strict pattern and turned into fixed words; nothing else reaches the remote shell
           case "$sub" in
             index-run)
