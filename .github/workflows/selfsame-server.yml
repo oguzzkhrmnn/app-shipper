@@ -220,7 +220,7 @@ jobs:
             args="fetch-probe"
             if [ "$sub" = eval ]; then
               args="run"
-              if [ -n "$SLUG" ]; then [[ "$SLUG" =~ ^[A-Z](,[A-Z]){0,9}$ ]] || { echo "bad group list in slug"; exit 1; }; args="run $SLUG"; fi
+              if [ -n "$SLUG" ]; then [[ "$SLUG" =~ ^[A-Z][A-Z0-9]{0,2}(,[A-Z][A-Z0-9]{0,2}){0,24}$ ]] || { echo "bad group list in slug"; exit 1; }; args="run $SLUG"; fi
             fi
             # the script and its scenario file come from the ref's build dir ONLY (a deploy-dry sent it); there is no deployed copy to fall back to
             ssh box "s=/opt/selfsame/build/$ref12/ops/scripts/stylist-live-eval.sh; [ -x \$s ] || { echo 'no build dir for this ref: run deploy-dry with the same sha first'; exit 1; }; \$s $args" </dev/null
