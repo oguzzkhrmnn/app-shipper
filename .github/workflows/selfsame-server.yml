@@ -53,7 +53,7 @@ on:
         type: choice
         options: [status, bootstrap, deploy-dry, deploy, migrate, prod-check, units, caddy, stylist-status, stylist-check, stylist-on, stylist-off, stylist-stores, stylist-recent, stylist-limits, stylist-eval, stylist-fetch-probe, stylist-own-fetch-probe, stylist-own-fetch-list, stylist-reader-probe, stylist-reader-shape, stylist-shopping-check, stylist-shopping-on, stylist-shopping-off, stylist-tester, stylist-index-status, stylist-index-run, stylist-index-on, stylist-index-off, stylist-index-purge-images, stylist-index-country, stylist-index-discovery, stylist-index-probe, stylist-index-shopping-probe, render-probe, smoke-live, smoke-live-nollm, ai-status, ai-real, ai-off, anon-key, apple-status, apple-on, apple-off, looks-dry, looks-sync, looks-pause]
         default: status
-      slug: { description: "stylist-tester: add-me | remove-me | list; looks-pause: the slug of the card to pause (lower-case letters, digits, single hyphens); stylist-eval: optional group ids like A,B,F", type: string, default: "" }
+      slug: { description: "stylist-tester: add-me | remove-me | list; stylist-limits: plan-off | plan-on (plan limits of every account); looks-pause: the slug of the card to pause (lower-case letters, digits, single hyphens); stylist-eval: optional group ids like A,B,F", type: string, default: "" }
       domain: { description: "apex domain, e.g. getselfsame.com (api.<domain> is the API host). Used by deploy-dry/deploy when .env is created, and by caddy", type: string, default: "" }
 
 permissions:
@@ -207,6 +207,10 @@ jobs:
           esac
           # the script of the given ref when its archive is already on the box (a deploy-dry/deploy sent it), else the deployed one
           ref12="${REF:0:12}"; [[ "$ref12" =~ ^[0-9a-f]{12}$ ]] || ref12=none
+          if [ "$sub" = limits ]; then
+            # fixed words only: empty = the old per-person spend step; plan-off / plan-on = the plan limits (store turns a week, chat turns a day) for EVERY account
+            case "$SLUG" in "") ;; plan-off) sub="limits plan-off" ;; plan-on) sub="limits plan-on" ;; *) echo "stylist-limits: slug must be empty, plan-off or plan-on"; exit 1 ;; esac
+          fi
           if [ "$sub" = tester ]; then
             # fixed words only: the slug picks one of three; nothing from the input reaches the remote shell except these literals
             case "$SLUG" in add-me) sub="tester add me" ;; remove-me) sub="tester remove me" ;; list|"") sub="tester list me" ;; *) echo "stylist-tester: slug must be add-me, remove-me or list"; exit 1 ;; esac
