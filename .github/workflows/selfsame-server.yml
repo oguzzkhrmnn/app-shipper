@@ -209,7 +209,7 @@ jobs:
           ref12="${REF:0:12}"; [[ "$ref12" =~ ^[0-9a-f]{12}$ ]] || ref12=none
           if [ "$sub" = limits ]; then
             # fixed words only: empty = the old per-person spend step; plan-off / plan-on = the plan limits (store turns a week, chat turns a day) for EVERY account
-            case "$SLUG" in "") ;; plan-off) sub="limits plan-off" ;; plan-on) sub="limits plan-on" ;; *) echo "stylist-limits: slug must be empty, plan-off or plan-on"; exit 1 ;; esac
+            case "$SLUG" in "") ;; plan-off|plan-on|test-day|normal-day) sub="limits $SLUG" ;; *) echo "stylist-limits: slug must be empty, plan-off, plan-on, test-day or normal-day"; exit 1 ;; esac
           fi
           if [ "$sub" = tester ]; then
             # fixed words only: the slug picks one of three; nothing from the input reaches the remote shell except these literals
