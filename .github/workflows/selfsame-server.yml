@@ -44,6 +44,14 @@ run-name: "Selfsame server ${{ inputs.action }} @ ${{ inputs.ref }}"
 #   looks-pause pause ONE card (input slug, strict regex) with ops/scripts/looks-sync.sh pause; takes no source (script of the ref if on the box, else the deployed one)
 #   units       sudo selfsame-provision units (systemd timers; run after the first successful deploy)
 #   caddy       sudo selfsame-provision caddy <domain> (needs the `domain` input; DNS for api.<domain> first)
+#   catalog-proxy-status  read-only: CATALOG_PROXY_URL in /opt/selfsame/.env set or not + entry count (never the value), whether the deployed
+#                         compose passes it and the running worker has it, playwright/chromium in the worker image, last catalog_proxy/headless
+#                         log lines (status words only), and the box's public egress IPs (what to whitelist in the Webshare dashboard)
+#   catalog-proxy-set     writes ONE line CATALOG_PROXY_URL="..." into /opt/selfsame/.env from the repo secret CATALOG_PROXY_LIST (Webshare
+#                         ip:port or ip:port:user:pass lines, or proxy URLs; newlines/commas -> ';'), value on ssh stdin only, never printed.
+#                         Dated .env backup (last 3), temp file -> chmod 600 -> mv; then recreates ss-worker if the deployed compose passes the key.
+#                         Prints only "set, N entries" / "secret missing"
+#   catalog-proxy-clear   removes that line (same backup/atomic write), recreates ss-worker the same way
 on:
   workflow_dispatch:
     inputs:
@@ -51,7 +59,7 @@ on:
       ref: { description: "commit sha of the app repo (40 hex digits for every action that sends source)", type: string, required: true }
       action:
         type: choice
-        options: [status, bootstrap, deploy-dry, deploy, migrate, prod-check, units, caddy, stylist-status, stylist-check, stylist-on, stylist-off, stylist-stores, stylist-recent, stylist-recent-problems, stylist-limits, stylist-eval, stylist-fetch-probe, stylist-own-fetch-probe, stylist-own-fetch-list, stylist-reader-probe, stylist-reader-shape, stylist-shopping-check, stylist-shopping-on, stylist-shopping-off, stylist-tester, stylist-index-status, stylist-index-run, stylist-index-on, stylist-index-off, stylist-index-purge-images, stylist-index-country, stylist-index-discovery, stylist-index-probe, stylist-index-shopping-probe, render-probe, smoke-live, smoke-live-nollm, ai-status, ai-real, ai-off, anon-key, apple-status, apple-on, apple-off, looks-dry, looks-sync, looks-pause]
+        options: [status, bootstrap, deploy-dry, deploy, migrate, prod-check, units, caddy, stylist-status, stylist-check, stylist-on, stylist-off, stylist-stores, stylist-recent, stylist-recent-problems, stylist-limits, stylist-eval, stylist-fetch-probe, stylist-own-fetch-probe, stylist-own-fetch-list, stylist-reader-probe, stylist-reader-shape, stylist-shopping-check, stylist-shopping-on, stylist-shopping-off, stylist-tester, stylist-index-status, stylist-index-run, stylist-index-on, stylist-index-off, stylist-index-purge-images, stylist-index-country, stylist-index-discovery, stylist-index-probe, stylist-index-shopping-probe, render-probe, smoke-live, smoke-live-nollm, ai-status, ai-real, ai-off, anon-key, apple-status, apple-on, apple-off, looks-dry, looks-sync, looks-pause, catalog-proxy-status, catalog-proxy-set, catalog-proxy-clear]
         default: status
       slug: { description: "stylist-tester: add-me | remove-me | list; stylist-limits: plan-off | plan-on (plan limits of every account); looks-pause: the slug of the card to pause (lower-case letters, digits, single hyphens); stylist-eval: optional group ids like A,B,F", type: string, default: "" }
       domain: { description: "apex domain, e.g. getselfsame.com (api.<domain> is the API host). Used by deploy-dry/deploy when .env is created, and by caddy", type: string, default: "" }
@@ -339,6 +347,75 @@ jobs:
           [ "$have" = "$1" ] || echo "WARNING: .env DOMAIN is '${have:-empty}', not '$1': URLs inside the stack (auth redirects, signed URLs) use .env"
           sudo -n /usr/local/sbin/selfsame-provision caddy "$1" </dev/null
           systemctl is-active caddy
+          REMOTE
+      - name: Catalog proxy (status / set / clear; the proxy list is never printed)
+        if: ${{ startsWith(inputs.action, 'catalog-proxy-') }}
+        env:
+          ACTION: ${{ inputs.action }}
+          LIST: ${{ secrets.CATALOG_PROXY_LIST }}
+        run: |
+          set -euo pipefail
+          sub="${ACTION#catalog-proxy-}"
+          case "$sub" in status|set|clear) ;; *) echo "bad action"; exit 1 ;; esac
+          if [ "$sub" = status ]; then
+            ssh box bash -s <<'REMOTE'
+          set -uo pipefail
+          E=/opt/selfsame/.env
+          v=$(sed -n 's/^CATALOG_PROXY_URL=//p' "$E" 2>/dev/null | tail -n 1 | sed -e 's/^"\(.*\)"$/\1/')
+          if [ -n "$v" ]; then echo ".env CATALOG_PROXY_URL: set, $(printf '%s' "$v" | tr ';,' '\n\n' | grep -c .) entries"; else echo ".env CATALOG_PROXY_URL: not set"; fi
+          if grep -q 'CATALOG_PROXY_URL' /opt/selfsame/docker-compose.yml 2>/dev/null; then echo "deployed compose passes it to the worker: yes"; else echo "deployed compose passes it to the worker: no (deploy a build that has it)"; fi
+          if [ "$(docker inspect -f '{{.State.Running}}' selfsame-worker 2>/dev/null || true)" = true ]; then
+            echo "running worker has it: $(docker exec selfsame-worker sh -c '[ -n "${CATALOG_PROXY_URL:-}" ] && echo yes || echo no' </dev/null 2>/dev/null)"
+            echo "worker image playwright-core: $(docker exec selfsame-worker node -e "import('playwright-core').then(()=>console.log('yes'),()=>console.log('no'))" </dev/null 2>/dev/null)"
+            echo "worker image undici: $(docker exec selfsame-worker node -e "import('undici').then(()=>console.log('yes'),()=>console.log('no'))" </dev/null 2>/dev/null)"
+            echo "worker image chromium headless shell: $(docker exec selfsame-worker sh -c 'ls -d /ms-playwright/chromium_headless_shell-* >/dev/null 2>&1 && echo yes || echo no' </dev/null 2>/dev/null)"
+            echo "last catalog proxy/headless log lines (status words only):"
+            docker logs --since 72h selfsame-worker 2>&1 </dev/null | grep -E '"msg":"catalog_(proxy|headless)"' | tail -n 4 | grep -oE '"(msg|status|entries|proxies|reason)":("[^"]{0,60}"|[0-9]+)' | paste -sd' ' - || true
+          else
+            echo "worker container: not running"
+          fi
+          echo "box public egress IPv4 (whitelist this in Webshare): $(curl -4 -s --max-time 10 https://api.ipify.org || curl -4 -s --max-time 10 https://ifconfig.me || echo unknown)"
+          echo "box public egress IPv6: $(curl -6 -s --max-time 10 https://api64.ipify.org || echo none)"
+          REMOTE
+            exit 0
+          fi
+          if [ "$sub" = set ]; then
+            [ -n "$LIST" ] || { echo "secret missing: create CATALOG_PROXY_LIST in app-shipper Settings > Secrets and variables > Actions"; exit 1; }
+            # one line: CR dropped, newlines / commas / tabs / spaces -> ';', empty entries dropped
+            val=$(printf '%s' "$LIST" | tr -d '\r' | tr ',\n\t ' ';;;;' | tr -s ';' | sed -e 's/^;//' -e 's/;$//')
+            [ -n "$val" ] || { echo "secret is empty after trimming"; exit 1; }
+            # the .env line is double-quoted; these characters keep it safe for compose interpolation and for a shell that sources .env
+            re='^[A-Za-z0-9.:@/%_~+=;-]+$'
+            [[ "$val" =~ $re ]] || { echo "secret has characters outside A-Z a-z 0-9 . : @ / % _ ~ + = ; - (URL-encode them, e.g. a password)"; exit 1; }
+            n=$(printf '%s' "$val" | tr ';' '\n' | grep -c .)
+          else
+            val=""; n=0
+          fi
+          # the value travels on ssh stdin only (never in a command line): the remote bash reads its script from the pipe line by line,
+          # so the script's first command `read` takes the very next line (the value); the remote prints nothing of it
+          {
+            printf 'IFS= read -r v\n%s\n' "$val"
+            cat <<'REMOTE'
+          set -euo pipefail
+          umask 077
+          E=/opt/selfsame/.env
+          [ -f "$E" ] && [ -w "$E" ] || { echo ".env missing or not writable"; exit 1; }
+          bak="$E.bak-$(date -u +%Y%m%dT%H%M%SZ)"
+          cp -p "$E" "$bak" && chmod 600 "$bak"
+          n=0; while IFS= read -r f; do n=$((n + 1)); [ "$n" -gt 3 ] && rm -f -- "$f"; done < <(ls -1t "$E".bak-* 2>/dev/null)
+          t=$(mktemp "$E.tmp.XXXXXX")
+          grep -v '^CATALOG_PROXY_URL=' "$E" > "$t" || true
+          if [ -n "$v" ]; then printf 'CATALOG_PROXY_URL="%s"\n' "$v" >> "$t"; fi
+          chmod 600 "$t" && mv "$t" "$E"
+          unset v
+          REMOTE
+          } | ssh box bash -s
+          if [ "$sub" = set ]; then echo "set, $n entries"; else echo "cleared"; fi
+          # a running container reads .env only when recreated; only when the deployed compose passes the key to the worker
+          ssh box bash -s <<'REMOTE'
+          set -euo pipefail
+          if ! grep -q 'CATALOG_PROXY_URL' /opt/selfsame/docker-compose.yml 2>/dev/null; then echo "deployed compose does not pass CATALOG_PROXY_URL yet: it applies at the next deploy of a build that has it"; exit 0; fi
+          /opt/selfsame/bin/scripts/dc.sh up -d --no-deps --force-recreate --wait --wait-timeout 300 ss-worker </dev/null >/dev/null 2>&1 && echo "ss-worker recreated" || { echo "ss-worker recreate FAILED (check with the status action)"; exit 1; }
           REMOTE
       - name: Clean up key
         if: always()
