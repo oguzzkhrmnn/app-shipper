@@ -26,7 +26,7 @@ jobs:
       - name: Ship the newest commit on main if it was not shipped
         env:
           GH_TOKEN: ${{ github.token }}
-          SOURCE_TOKEN: ${{ secrets.SOURCE_TOKEN }}
+          SOURCE_TOKEN: ${{ secrets.SPOONFEED_SOURCE_TOKEN || secrets.SOURCE_TOKEN }}
         run: |
           set -euo pipefail
           full=$(GH_TOKEN="$SOURCE_TOKEN" gh api "repos/$REPO/commits/main" --jq .sha)
