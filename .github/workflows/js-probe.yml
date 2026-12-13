@@ -46,7 +46,7 @@ jobs:
         env:
           JEST_FILTER: ${{ inputs.jest }}
         run: |
-          npx jest --ci $JEST_FILTER > /tmp/jest.log 2>&1; tail -300 /tmp/jest.log
+          npx jest --ci $JEST_FILTER > /tmp/jest.log 2>&1 || true; tail -300 /tmp/jest.log
           echo "--- failed suites (all):"; grep -E '^FAIL ' /tmp/jest.log | sort -u
       - name: Bundle (iOS release)
         if: ${{ !inputs.web }}
