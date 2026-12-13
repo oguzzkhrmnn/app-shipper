@@ -52,6 +52,15 @@ run-name: "Selfsame server ${{ inputs.action }} @ ${{ inputs.ref }}"
 #                         Dated .env backup (last 3), temp file -> chmod 600 -> mv; then recreates ss-worker if the deployed compose passes the key.
 #                         Prints only "set, N entries" / "secret missing"
 #   catalog-proxy-clear   removes that line (same backup/atomic write), recreates ss-worker the same way
+#   auth-status           read-only: sign-in setup for the web (getselfsame.com). From /opt/selfsame/.env: GOOGLE_ENABLED, GOOGLE_CLIENT_IDS and
+#                         APPLE_CLIENT_IDS / APPLE_WEB_CLIENT_ID (client ids are public: printed), APPLE_SECRET / SMTP_* set or unset (never the
+#                         value), EMAIL_OTP_ENABLED; the running ss-auth container's GOTRUE_EXTERNAL_GOOGLE_* / _APPLE_* (ids and booleans
+#                         only, by fixed name); GoTrue's own /settings "external" providers; the public ANON_KEY between markers (it ships in
+#                         every app); and CORS preflights from this runner against api.getselfsame.com for every route the web client calls
+#   auth-google-web-set   adds the repo secret GOOGLE_WEB_CLIENT_ID (a Google OAuth *Web* client id, public) to GOOGLE_CLIENT_IDS (comma list,
+#                         existing ids kept, no duplicates) and sets GOOGLE_ENABLED=true in /opt/selfsame/.env (dated backup, last 3, temp file
+#                         -> chmod 600 -> mv), then recreates ONLY ss-auth (Kong does not read these keys); a failed recreate restores the backup.
+#                         Prints only "set" / "secret missing"
 on:
   workflow_dispatch:
     inputs:
@@ -59,7 +68,7 @@ on:
       ref: { description: "commit sha of the app repo (40 hex digits for every action that sends source)", type: string, required: true }
       action:
         type: choice
-        options: [status, bootstrap, deploy-dry, deploy, migrate, prod-check, units, caddy, stylist-status, stylist-check, stylist-on, stylist-off, stylist-stores, stylist-recent, stylist-recent-problems, stylist-limits, stylist-eval, stylist-fetch-probe, stylist-own-fetch-probe, stylist-own-fetch-list, stylist-reader-probe, stylist-reader-shape, stylist-shopping-check, stylist-shopping-on, stylist-shopping-off, stylist-tester, stylist-index-status, stylist-index-run, stylist-index-on, stylist-index-off, stylist-index-purge-images, stylist-index-country, stylist-index-discovery, stylist-index-probe, stylist-index-shopping-probe, render-probe, smoke-live, smoke-live-nollm, ai-status, ai-real, ai-off, anon-key, apple-status, apple-on, apple-off, looks-dry, looks-sync, looks-pause, catalog-proxy-status, catalog-proxy-set, catalog-proxy-clear]
+        options: [status, bootstrap, deploy-dry, deploy, migrate, prod-check, units, caddy, stylist-status, stylist-check, stylist-on, stylist-off, stylist-stores, stylist-recent, stylist-recent-problems, stylist-limits, stylist-eval, stylist-fetch-probe, stylist-own-fetch-probe, stylist-own-fetch-list, stylist-reader-probe, stylist-reader-shape, stylist-shopping-check, stylist-shopping-on, stylist-shopping-off, stylist-tester, stylist-index-status, stylist-index-run, stylist-index-on, stylist-index-off, stylist-index-purge-images, stylist-index-country, stylist-index-discovery, stylist-index-probe, stylist-index-shopping-probe, render-probe, smoke-live, smoke-live-nollm, ai-status, ai-real, ai-off, anon-key, apple-status, apple-on, apple-off, looks-dry, looks-sync, looks-pause, catalog-proxy-status, catalog-proxy-set, catalog-proxy-clear, auth-status, auth-google-web-set]
         default: status
       slug: { description: "stylist-tester: add-me | remove-me | list; stylist-limits: plan-off | plan-on (plan limits of every account); looks-pause: the slug of the card to pause (lower-case letters, digits, single hyphens); stylist-eval: optional group ids like A,B,F", type: string, default: "" }
       domain: { description: "apex domain, e.g. getselfsame.com (api.<domain> is the API host). Used by deploy-dry/deploy when .env is created, and by caddy", type: string, default: "" }
@@ -417,6 +426,116 @@ jobs:
           if ! grep -q 'CATALOG_PROXY_URL' /opt/selfsame/docker-compose.yml 2>/dev/null; then echo "deployed compose does not pass CATALOG_PROXY_URL yet: it applies at the next deploy of a build that has it"; exit 0; fi
           /opt/selfsame/bin/scripts/dc.sh up -d --no-deps --force-recreate --wait --wait-timeout 300 ss-worker </dev/null >/dev/null 2>&1 && echo "ss-worker recreated" || { echo "ss-worker recreate FAILED (check with the status action)"; exit 1; }
           REMOTE
+      - name: Auth status (read-only; client ids and the anon key are public, nothing secret is printed)
+        if: ${{ inputs.action == 'auth-status' }}
+        run: |
+          set -uo pipefail
+          ssh box bash -s <<'REMOTE'
+          set -uo pipefail
+          E=/opt/selfsame/.env
+          g() { sed -n "s/^$1=//p" "$E" 2>/dev/null | tail -n 1 | sed -e 's/^"\(.*\)"$/\1/' -e "s/^'\(.*\)'\$/\1/"; }
+          setor() { [ -n "$(g "$1")" ] && echo set || echo unset; }
+          echo "== /opt/selfsame/.env (public ids printed, secrets as set/unset)"
+          echo "DOMAIN=$(g DOMAIN)"
+          echo "SITE_URL=$(g SITE_URL)"
+          echo "GOOGLE_ENABLED=$(g GOOGLE_ENABLED)"
+          echo "GOOGLE_CLIENT_IDS=$(g GOOGLE_CLIENT_IDS)"
+          echo "GOOGLE_SECRET: $(setor GOOGLE_SECRET)"
+          echo "GOOGLE_SKIP_NONCE_CHECK=$(g GOOGLE_SKIP_NONCE_CHECK)"
+          echo "APPLE_ENABLED=$(g APPLE_ENABLED)"
+          echo "APPLE_CLIENT_IDS=$(g APPLE_CLIENT_IDS)"
+          echo "APPLE_CLIENT_ID=$(g APPLE_CLIENT_ID)"
+          echo "APPLE_WEB_CLIENT_ID=$(g APPLE_WEB_CLIENT_ID)"
+          echo "APPLE_SECRET: $(setor APPLE_SECRET)"
+          echo "APPLE_PRIVATE_KEY: $(setor APPLE_PRIVATE_KEY)"
+          echo "SMTP_HOST: $(setor SMTP_HOST)  SMTP_USER: $(setor SMTP_USER)  SMTP_PASS: $(setor SMTP_PASS)  SMTP_ADMIN_EMAIL: $(setor SMTP_ADMIN_EMAIL)"
+          echo "EMAIL_OTP_ENABLED=$(g EMAIL_OTP_ENABLED)"
+          echo "GOTRUE_URI_ALLOW_LIST=$(g GOTRUE_URI_ALLOW_LIST)"
+          echo "== deployed compose wires Google from .env: $(grep -q 'GOTRUE_EXTERNAL_GOOGLE_ENABLED: \${GOOGLE_ENABLED' /opt/selfsame/docker-compose.yml 2>/dev/null && echo yes || echo no)"
+          if [ "$(docker inspect -f '{{.State.Running}}' selfsame-auth 2>/dev/null || true)" = true ]; then
+            echo "== running selfsame-auth (fixed names only; ids and booleans)"
+            docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' selfsame-auth 2>/dev/null \
+              | grep -E '^GOTRUE_(EXTERNAL_(GOOGLE|APPLE)_(ENABLED|CLIENT_ID|SKIP_NONCE_CHECK|REDIRECT_URI)|SITE_URL|EXTERNAL_EMAIL_ENABLED|MAILER_AUTOCONFIRM|DISABLE_SIGNUP)=' | sort
+            echo "GOTRUE_EXTERNAL_GOOGLE_SECRET: $(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' selfsame-auth 2>/dev/null | grep -qE '^GOTRUE_EXTERNAL_GOOGLE_SECRET=.+' && echo set || echo unset)"
+            echo "started: $(docker inspect -f '{{.State.StartedAt}}' selfsame-auth 2>/dev/null)"
+          else
+            echo "selfsame-auth: not running"
+          fi
+          A=$(g ANON_KEY)
+          echo "== GoTrue /settings (through Kong on the box): external providers"
+          curl -s --max-time 10 -H "apikey: $A" http://127.0.0.1:8100/auth/v1/settings | tr -d '\n' | grep -oE '"external":\{[^}]*\}|"disable_signup":(true|false)' || echo "(no answer)"
+          echo
+          echo "-----BEGIN SELFSAME ANON_KEY (public)-----"
+          printf '%s\n' "$A"
+          echo "-----END SELFSAME ANON_KEY-----"
+          REMOTE
+          # CORS as the browser on https://getselfsame.com sees it (from this runner, through Caddy). Headers = what supabase-js / the app send.
+          echo "== CORS preflights (Origin: https://getselfsame.com)"
+          H='authorization,apikey,content-type,x-client-info,x-supabase-api-version,accept-profile,content-profile,prefer,x-upsert,cache-control,accept-language,x-platform,x-app-version,x-device-id'
+          for mp in "POST /app/v1/health" "GET /app/v1/me" "POST /auth/v1/token" "POST /auth/v1/otp" "POST /auth/v1/verify" "GET /auth/v1/user" "PUT /auth/v1/user" "POST /auth/v1/logout" "GET /auth/v1/settings" "GET /rest/v1/looks" "POST /rest/v1/rpc/x" "PUT /storage/v1/object/upload/sign/selfies/x.jpg" "POST /storage/v1/object/sign/selfies/x.jpg" "GET /storage/v1/object/sign/selfies/x.jpg" "GET /realtime/v1/websocket"; do
+            m=${mp%% *}; p=${mp#* }
+            hdr=$(curl -s -o /dev/null -D - --max-time 15 -X OPTIONS -H 'Origin: https://getselfsame.com' -H "Access-Control-Request-Method: $m" -H "Access-Control-Request-Headers: $H" "https://api.getselfsame.com$p" | tr -d '\r')
+            st=$(printf '%s\n' "$hdr" | head -n 1 | awk '{print $2}')
+            ao=$(printf '%s\n' "$hdr" | sed -n 's/^[Aa]ccess-[Cc]ontrol-[Aa]llow-[Oo]rigin: //p' | paste -sd' ' -)
+            am=$(printf '%s\n' "$hdr" | sed -n 's/^[Aa]ccess-[Cc]ontrol-[Aa]llow-[Mm]ethods: //p' | paste -sd' ' -)
+            ah=$(printf '%s\n' "$hdr" | sed -n 's/^[Aa]ccess-[Cc]ontrol-[Aa]llow-[Hh]eaders: //p' | paste -sd' ' -)
+            printf '%-7s %-48s %s  allow-origin=[%s] methods=[%s] headers=[%s]\n' "$m" "$p" "${st:-none}" "${ao:-MISSING}" "$am" "$ah"
+          done
+          echo "== CORS on real (non-preflight) answers"
+          for p in /app/v1/health /auth/v1/health /storage/v1/object/public/x/y.jpg; do
+            ao=$(curl -s -o /dev/null -D - --max-time 15 -H 'Origin: https://getselfsame.com' "https://api.getselfsame.com$p" | tr -d '\r' | sed -n 's/^[Aa]ccess-[Cc]ontrol-[Aa]llow-[Oo]rigin: //p' | paste -sd' ' -)
+            echo "GET $p allow-origin=[${ao:-MISSING}]"
+          done
+          echo "== a foreign origin must get nothing on /app/v1"
+          ao=$(curl -s -o /dev/null -D - --max-time 15 -X OPTIONS -H 'Origin: https://evil.example' -H 'Access-Control-Request-Method: POST' https://api.getselfsame.com/app/v1/health | tr -d '\r' | sed -n 's/^[Aa]ccess-[Cc]ontrol-[Aa]llow-[Oo]rigin: //p')
+          echo "evil.example on /app/v1/health: allow-origin=[${ao:-none}]"
+      - name: Auth Google web client (adds GOOGLE_WEB_CLIENT_ID to GOOGLE_CLIENT_IDS, recreates ss-auth)
+        if: ${{ inputs.action == 'auth-google-web-set' }}
+        env:
+          GID: ${{ secrets.GOOGLE_WEB_CLIENT_ID }}
+        run: |
+          set -euo pipefail
+          [ -n "$GID" ] || { echo "secret missing: create GOOGLE_WEB_CLIENT_ID in app-shipper Settings > Secrets and variables > Actions"; exit 1; }
+          val=$(printf '%s' "$GID" | tr -d '\r\n\t ')
+          [[ "$val" =~ ^[0-9]{6,20}-[a-z0-9]{8,64}\.apps\.googleusercontent\.com$ ]] || { echo "secret is not a Google OAuth client id (<digits>-<letters>.apps.googleusercontent.com)"; exit 1; }
+          if ! ssh box "grep -q 'GOTRUE_EXTERNAL_GOOGLE_CLIENT_ID: \${GOOGLE_CLIENT_IDS' /opt/selfsame/docker-compose.yml" </dev/null; then
+            echo "deployed compose does not wire GOOGLE_CLIENT_IDS into ss-auth: nothing changed"; exit 1
+          fi
+          # the value travels on ssh stdin only (same pattern as catalog-proxy-set): the remote script's first command reads the next line
+          {
+            printf 'IFS= read -r v\n%s\n' "$val"
+            cat <<'REMOTE'
+          set -euo pipefail
+          umask 077
+          E=/opt/selfsame/.env
+          [ -f "$E" ] && [ -w "$E" ] || { echo ".env missing or not writable"; exit 1; }
+          cur=$(sed -n 's/^GOOGLE_CLIENT_IDS=//p' "$E" | tail -n 1 | sed -e 's/^"\(.*\)"$/\1/' -e "s/^'\(.*\)'\$/\1/")
+          list=""
+          for id in $(printf '%s' "$cur" | tr ',' ' ') "$v"; do
+            [ -n "$id" ] || continue
+            case ",$list," in *",$id,"*) ;; *) list="${list:+$list,}$id" ;; esac
+          done
+          [[ "$list" =~ ^[A-Za-z0-9.,_-]+$ ]] || { echo "unexpected characters in GOOGLE_CLIENT_IDS: nothing changed"; exit 1; }
+          bak="$E.bak-$(date -u +%Y%m%dT%H%M%SZ)"
+          cp -p "$E" "$bak" && chmod 600 "$bak"
+          n=0; while IFS= read -r f; do n=$((n + 1)); [ "$n" -gt 3 ] && rm -f -- "$f"; done < <(ls -1t "$E".bak-* 2>/dev/null)
+          t=$(mktemp "$E.tmp.XXXXXX")
+          grep -v -e '^GOOGLE_CLIENT_IDS=' -e '^GOOGLE_ENABLED=' "$E" > "$t" || true
+          printf 'GOOGLE_ENABLED=true\nGOOGLE_CLIENT_IDS=%s\n' "$list" >> "$t"
+          chmod 600 "$t" && mv "$t" "$E"
+          unset v
+          echo "set"
+          # a running container reads .env only when recreated. Kong reads none of these keys: only ss-auth.
+          if /opt/selfsame/bin/scripts/dc.sh up -d --no-deps --force-recreate --wait --wait-timeout 300 ss-auth </dev/null >/dev/null 2>&1; then
+            echo "ss-auth recreated"
+          else
+            echo "ss-auth recreate FAILED: restoring the previous .env and recreating again"
+            cp -p "$bak" "$E" && chmod 600 "$E"
+            /opt/selfsame/bin/scripts/dc.sh up -d --no-deps --force-recreate --wait --wait-timeout 300 ss-auth </dev/null >/dev/null 2>&1 && echo "ss-auth back on the previous .env" || echo "ss-auth still not healthy: check with the status action"
+            exit 1
+          fi
+          REMOTE
+          } | ssh box bash -s
       - name: Clean up key
         if: always()
         run: rm -f ~/.ssh/id_selfsame
