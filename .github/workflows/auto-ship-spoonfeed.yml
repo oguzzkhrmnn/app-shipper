@@ -1,5 +1,5 @@
 name: Auto-ship spoonfeed
-# Sends oguzzkhrmnn/spoonfeed to TestFlight whenever its main branch has a commit that was not shipped yet,
+# Sends getspoonfeed/spoonfeed to TestFlight whenever its main branch has a commit that was not shipped yet,
 # so work pushed from anywhere (a cloud session, a phone) reaches testers without a computer running ship.
 # A ship run carries the short commit id in its name ("... #abc1234"), so each commit ships once; only the
 # newest commit of a busy stretch ships. Runs every 20 minutes and can be started by hand.
@@ -21,7 +21,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env:
-      REPO: oguzzkhrmnn/spoonfeed
+      REPO: getspoonfeed/spoonfeed
     steps:
       - name: Ship the newest commit on main if it was not shipped
         env:
