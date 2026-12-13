@@ -12,6 +12,8 @@ on:
       tsc: { type: boolean, default: true }
       grep: { description: "print bundle lines containing this text (+ the module header path hint)", type: string, default: "" }
       jest: { description: "jest filter (test path parts, space separated); empty = no jest run", type: string, default: "" }
+      web: { description: "instead of the iOS bundle: expo export -p web with web_env, serve it, open pages in headless Chromium (console errors, API calls)", type: boolean, default: false }
+      web_env: { description: "env for the web export, space separated KEY=VALUE; __ANON__ = the SELFSAME_ANON_KEY secret (public anon key)", type: string, default: "EXPO_PUBLIC_DATA_SOURCE=supabase EXPO_PUBLIC_SUPABASE_URL=https://api.getselfsame.com EXPO_PUBLIC_API_URL=https://api.getselfsame.com/app/v1 EXPO_PUBLIC_SUPABASE_ANON_KEY=__ANON__ EXPO_PUBLIC_STYLIST=1 EXPO_PUBLIC_SITE_URL=https://getselfsame.com EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID=123456789012-probeprobeprobeprobe.apps.googleusercontent.com" }
 
 permissions:
   contents: read
@@ -45,6 +47,7 @@ jobs:
           JEST_FILTER: ${{ inputs.jest }}
         run: npx jest --ci $JEST_FILTER 2>&1 | tail -300
       - name: Bundle (iOS release)
+        if: ${{ !inputs.web }}
         working-directory: app
         env:
           ENV_CONTENT: ${{ inputs.env }}
@@ -53,7 +56,59 @@ jobs:
           npx expo export:embed --platform ios --dev false --minify false --reset-cache --entry-file node_modules/expo-router/entry.js \
             --bundle-output /tmp/main.jsbundle --assets-dest /tmp/assets 2>&1 | tail -15
           wc -l /tmp/main.jsbundle
+      - name: Web export (real or mock, from web_env)
+        if: ${{ inputs.web }}
+        working-directory: app
+        env:
+          WEB_ENV: ${{ inputs.web_env }}
+          ANON: ${{ secrets.SELFSAME_ANON_KEY }}
+        run: |
+          set -euo pipefail
+          rm -f .env .env.local .env.production
+          args=()
+          for kv in $WEB_ENV; do [[ "$kv" =~ ^[A-Z0-9_]+=.*$ ]] || { echo "bad web_env entry"; exit 1; }; args+=("${kv//__ANON__/$ANON}"); done
+          env EXPO_NO_DOTENV=1 "${args[@]}" npx expo export -p web --clear 2>&1 | tail -25
+          node scripts/copy-site-img.mjs 2>&1 | tail -5
+          du -sh dist/client dist/server 2>/dev/null || ls dist
+          echo "bundle mentions api.getselfsame.com: $(grep -rl 'api.getselfsame.com' dist/client | wc -l) files"
+      - name: Web pages in headless Chromium
+        if: ${{ inputs.web }}
+        working-directory: app
+        run: |
+          set -uo pipefail
+          (npx expo serve --port 8081 > /tmp/serve.log 2>&1 &)
+          for i in $(seq 1 60); do curl -s -o /dev/null http://localhost:8081/ && break; sleep 1; done
+          for p in / /explore /pricing /sign-in /home /photos /stylist /paywall /style/x; do echo "GET $p -> $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8081$p)"; done
+          mkdir -p /tmp/pw && cd /tmp/pw && npm init -y >/dev/null && npm install --no-audit --no-fund playwright@1.49.1 >/dev/null 2>&1 && npx playwright install --with-deps chromium >/dev/null 2>&1
+          cat > /tmp/pw/probe.mjs <<'JS'
+          import { chromium } from 'playwright';
+          const b = await chromium.launch();
+          for (const path of ['/explore', '/sign-in', '/pricing', '/home', '/stylist', '/paywall']) {
+            const ctx = await b.newContext({ locale: 'tr-TR' });
+            const pg = await ctx.newPage();
+            const errs = [], calls = [];
+            pg.on('console', (m) => { if (m.type() === 'error') errs.push(m.text().slice(0, 220)); });
+            pg.on('pageerror', (e) => errs.push('PAGEERROR ' + String(e).slice(0, 220)));
+            pg.on('response', async (r) => { const u = r.url(); if (/api\.getselfsame\.com|accounts\.google\.com/.test(u)) calls.push(`${r.request().method()} ${r.status()} ${u.replace(/[?#].*$/, '').slice(0, 110)} acao=${r.headers()['access-control-allow-origin'] ?? '-'}`); });
+            pg.on('requestfailed', (r) => { const u = r.url(); if (/api\.getselfsame\.com/.test(u)) calls.push(`FAILED ${r.request().method()} ${u.replace(/[?#].*$/, '').slice(0, 110)} ${r.failure()?.errorText}`); });
+            try { await pg.goto('http://localhost:8081' + path, { waitUntil: 'networkidle', timeout: 45000 }); } catch (e) { errs.push('GOTO ' + String(e).slice(0, 160)); }
+            await pg.waitForTimeout(4000);
+            const text = (await pg.evaluate(() => document.body?.innerText ?? '')).replace(/\s+/g, ' ');
+            const imgs = await pg.evaluate(() => [...document.images].map((i) => i.currentSrc || i.src).filter((s) => s.includes('api.getselfsame.com')).length);
+            console.log(`\n=== ${path} -> ${pg.url().replace('http://localhost:8081', '')}`);
+            console.log(`text: ${text.slice(0, 400)}`);
+            for (const w of ['Google', 'Apple', 'Hizmet şu an kullanılamıyor', 'preview', 'Preview', 'no checkout', 'tarayıcıda satın alma']) if (text.includes(w)) console.log(`  contains: ${w}`);
+            console.log(`api images in page: ${imgs}`);
+            console.log(`calls (${calls.length}):`); for (const c of [...new Set(calls)].slice(0, 25)) console.log('  ' + c);
+            console.log(`console errors (${errs.length}):`); for (const e of [...new Set(errs)].slice(0, 15)) console.log('  ' + e);
+            await ctx.close();
+          }
+          await b.close();
+          JS
+          node /tmp/pw/probe.mjs 2>&1 | tail -250
+          echo "--- serve log tail"; tail -40 /tmp/serve.log
       - name: Print around lines
+        if: ${{ !inputs.web }}
         env:
           LINES: ${{ inputs.lines }}
           GREP: ${{ inputs.grep }}
