@@ -1,0 +1,179 @@
+name: Auto-deploy selfsame
+# Whatever lands on master of oguzzkhrmnn/kombin goes live by itself, so nobody has to start a deploy after a merge:
+#   server  selfsame-server.yml action=deploy   when the backend, the migrations or ops/ changed
+#   web     selfsame-web.yml                    when the app or the site changed (getselfsame.com, Cloudflare Worker selfsame-web)
+#   ios     ship.yml platforms=ios (TestFlight) when the app changed
+# The app repo's own Actions do not run (billing), so this public repo looks at master every 10 minutes. To start a check right
+# after a merge:  gh workflow run auto-ship-selfsame.yml -R oguzzkhrmnn/app-shipper
+# Only see what it would start:  gh workflow run auto-ship-selfsame.yml -R oguzzkhrmnn/app-shipper -f dry=true
+# To stop all automatic deploys:  gh workflow disable auto-ship-selfsame.yml -R oguzzkhrmnn/app-shipper   (back on: `enable`)
+#
+# How it decides, per target (nothing is stored; the run titles of the three workflows are the record, they carry the sha):
+#   - a successful run for master's head exists                 -> nothing to do
+#   - a run for the head is queued or going                     -> wait
+#   - base = the newest successful run whose sha is an ancestor of the head (so a branch deployed by hand is not undone);
+#     the files changed base...head do not touch the target     -> nothing to do (no base, or a diff GitHub cuts short: deploy)
+#   - the head already failed MAX_TRIES times                   -> stop; this check goes red ONCE (GitHub mails the owner). Fix and push
+#   - another run of the same workflow is queued or going       -> wait for the next check (the newest commit of a busy stretch deploys)
+#   - otherwise start it. A cancelled run does not count as a try.
+#   The web waits for the server deploy of the same commit, and is held when that deploy failed (new pages against an old API).
+#   The web is skipped until the CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID secrets exist.
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+    inputs:
+      dry: { description: "only say what would be started", type: boolean, default: false }
+
+permissions:
+  actions: write
+  contents: read
+
+concurrency:
+  group: auto-deploy-selfsame
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      REPO: oguzzkhrmnn/kombin
+      BRANCH: master
+      DOMAIN: getselfsame.com
+      MAX_TRIES: "2"
+      SELF: auto-ship-selfsame.yml
+    steps:
+      - name: Deploy what changed on master
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_TOKEN: ${{ secrets.SOURCE_TOKEN }}
+          HAS_CF: ${{ secrets.CLOUDFLARE_API_TOKEN != '' && secrets.CLOUDFLARE_ACCOUNT_ID != '' }}
+          DRY: ${{ inputs.dry && '1' || '0' }}
+        run: |
+          set -euo pipefail
+          me="$GITHUB_REPOSITORY"
+          src() { GH_TOKEN="$SOURCE_TOKEN" gh api "$@"; }
+          say() { echo "$1"; echo "- $1" >> "$GITHUB_STEP_SUMMARY"; }
+          # newest red run of this workflow: a failure is reported by ONE red run, not by one every 10 minutes
+          last_red=$(gh run list -R "$me" -w "$SELF" -L 40 --json conclusion,createdAt --jq '[.[] | select(.conclusion == "failure")][0].createdAt // ""' 2>/dev/null || true)
+
+          head=$(src "repos/$REPO/commits/$BRANCH" --jq .sha 2>/dev/null || true)
+          if ! [[ "$head" =~ ^[0-9a-f]{40}$ ]]; then
+            if [[ -n "$last_red" && "$last_red" > "$(date -u -d '6 hours ago' +%Y-%m-%dT%H:%M:%SZ)" ]]; then
+              echo "::warning::cannot read $REPO $BRANCH (SOURCE_TOKEN expired?); already reported"; exit 0
+            fi
+            echo "::error::cannot read $REPO $BRANCH: is the SOURCE_TOKEN secret still valid?"; exit 1
+          fi
+          short=${head:0:7}
+          echo "### $REPO $BRANCH is at $short$([ "$DRY" = 1 ] && echo ' (dry run: nothing is started)')" >> "$GITHUB_STEP_SUMMARY"
+
+          # changed <base sha>: the paths that differ base...head, one per line; "*" when that cannot be known; nothing when equal
+          changed() {
+            src "repos/$REPO/compare/$1...$head" --jq 'if ((.files // []) | length) >= 300 then "*" else (.files // [])[] | .filename, (.previous_filename // empty) end' 2>/dev/null || echo '*'
+          }
+          # is_ancestor <sha>: the sha is the head, or behind it on the same line
+          is_ancestor() {
+            local s; s=$(src "repos/$REPO/compare/$1...$head" --jq .status 2>/dev/null || true)
+            [ "$s" = ahead ] || [ "$s" = identical ]
+          }
+
+          # What each target is built from. Each reads paths on stdin and prints the ones that matter.
+          not_app='^(services|supabase|ops|docs|e2e|site-legacy|\.github|\.eas|\.claude|\.vscode)/|\.md$|/__tests__/|^LICENSE$'
+          touches_server() {   # the image (Dockerfile COPY list), the migrations, the box config and scripts
+            grep -E '^(services/backend/(src|assets|admin-ui)/|services/backend/(package(-lock)?\.json|tsconfig(\.build)?\.json|Dockerfile|\.dockerignore)$|supabase/migrations/|ops/)' \
+              | grep -vE '^ops/(mac|windows|local|tests)/|^ops/.*\.md$' || true
+          }
+          touches_web() {      # everything that is not clearly something else, plus the Worker's own two files
+            local f; f=$(cat)
+            { grep -vE "$not_app|^(eas\.json|ship(\.[a-z]+)?\.json)\$" <<<"$f" || true; grep -E '^ops/windows/deploy-cf/' <<<"$f" || true; } | grep -v '^$' || true
+          }
+          touches_ios() {
+            grep -vE "$not_app|^(site|public)/" | grep -v '^$' || true
+          }
+
+          # state <workflow file> <title regex with a named group "sha"> [only count runs whose title contains this as "busy"]
+          # sets OK (a successful run for the head), ACTIVE (a run for the head not finished), TRIES (runs for the head that finished and
+          # were not cancelled), FAIL_AT (when its newest failed run ended), CANDS (successful shas, newest first), BUSY (runs not finished)
+          state() {
+            local j line
+            # a list that cannot be read is not an empty list: the caller skips the target for this check
+            j=$(gh run list -R "$me" -w "$1" -L 400 --json status,conclusion,updatedAt,displayTitle 2>/dev/null) || return 1
+            line=$(jq -r --arg re "$2" --arg head "$head" '
+              [ .[] | . as $r | ($r.displayTitle | capture($re)) as $m | $r + {sha: $m.sha} ] as $t
+              | [ $t[] | select(.sha == $head) ] as $h
+              | [ (if any($h[]; .conclusion == "success") then 1 else 0 end),
+                  (if any($h[]; .status != "completed") then 1 else 0 end),
+                  ([ $h[] | select(.status == "completed" and .conclusion != "cancelled" and .conclusion != "skipped") ] | length),
+                  ([ $h[] | select(.conclusion == "failure" or .conclusion == "timed_out" or .conclusion == "startup_failure") ][0].updatedAt // "-"),
+                  ([ $t[] | select(.conclusion == "success") | .sha ]
+                    | reduce .[] as $s ([]; if index($s) != null then . else . + [$s] end) | .[0:6] | join(",") | if . == "" then "-" else . end)
+                ] | @tsv' <<<"$j")
+            IFS=$'\t' read -r OK ACTIVE TRIES FAIL_AT CANDS <<<"$line"
+            BUSY=$(jq -r --arg f "${3:-}" '[ .[] | select(.status != "completed") | select($f == "" or (.displayTitle | contains($f))) ] | length' <<<"$j")
+          }
+
+          red=0
+          # target <name> <touches_ function> <start command...>   uses what state() set, and HOLD (a reason to wait, or empty)
+          # RESULT: done | running | waiting | failed
+          target() {
+            local name="$1" touches="$2"; shift 2
+            if [ "$OK" = 1 ]; then say "$name: $short is live"; RESULT=done; return; fi
+            if [ "$ACTIVE" = 1 ]; then say "$name: $short is deploying"; RESULT=running; return; fi
+            local base="" c files hit
+            if [ "$CANDS" != "-" ]; then
+              for c in ${CANDS//,/ }; do if is_ancestor "$c"; then base="$c"; break; fi; done
+            fi
+            if [ -z "$base" ]; then
+              hit="(everything: no earlier deploy on this line)"
+            else
+              files=$(changed "$base")
+              if grep -qx '\*' <<<"$files"; then
+                hit="(everything: the diff since ${base:0:7} is too large to list)"
+              else
+                hit=$("$touches" <<<"$files" | head -n 3 | tr '\n' ' ')
+              fi
+            fi
+            if [ -z "${hit// /}" ]; then say "$name: nothing to deploy since ${base:0:7}"; RESULT=done; return; fi
+            if [ "$TRIES" -ge "$MAX_TRIES" ]; then
+              say "$name: deploy of $short FAILED $TRIES times and is not tried again. Fix it and push, or start it by hand"
+              RESULT=failed
+              if [[ "$FAIL_AT" != "-" && ( -z "$last_red" || "$FAIL_AT" > "$last_red" ) ]]; then red=1; fi
+              return
+            fi
+            if [ -n "$HOLD" ]; then say "$name: $short waits: $HOLD"; RESULT=waiting; return; fi
+            if [ "$BUSY" != 0 ]; then say "$name: $short waits for the run that is going now"; RESULT=waiting; return; fi
+            if [ "$DRY" = 1 ]; then say "$name: WOULD start $short (changed: $hit)"; RESULT=running; return; fi
+            "$@"
+            say "$name: started $short, try $((TRIES + 1)) (changed: $hit)"
+            RESULT=running
+          }
+
+          unreadable() { say "$1: the runs of $2 cannot be listed right now; next check"; RESULT=waiting; }
+
+          HOLD=""
+          if state selfsame-server.yml '^Selfsame server deploy @ (?<sha>[0-9a-f]{40})$'; then
+            target server touches_server \
+              gh workflow run selfsame-server.yml -R "$me" -f repo="$REPO" -f ref="$head" -f action=deploy -f domain="$DOMAIN"
+          else unreadable server selfsame-server.yml; fi
+          server=$RESULT
+
+          HOLD=""
+          case "$server" in
+            running|waiting) HOLD="the server deploy of the same commit goes first" ;;
+            failed) HOLD="the server deploy of this commit failed" ;;
+          esac
+          if [ "$HAS_CF" != true ]; then HOLD="the CLOUDFLARE_API_TOKEN / CLOUDFLARE_ACCOUNT_ID secrets are not set yet"; fi
+          if state selfsame-web.yml '^Selfsame web deploy @ (?<sha>[0-9a-f]{40})$'; then
+            target web touches_web \
+              gh workflow run selfsame-web.yml -R "$me" -f ref="$head"
+          else unreadable web selfsame-web.yml; fi
+
+          # TestFlight. Ship runs of one repo cancel each other (ship.yml concurrency), so one at a time
+          HOLD=""
+          if state ship.yml "^Ship $REPO \\[(ios|both)\\] .*#(?<sha>[0-9a-f]{40})\$" "Ship $REPO ["; then
+            target ios touches_ios \
+              gh workflow run ship.yml -R "$me" -f repo="$REPO" -f platforms=ios -f ref="$head" -f run_id="$head"
+          else unreadable ios ship.yml; fi
+
+          if [ "$red" = 1 ]; then echo "::error::an automatic deploy of $REPO@$short failed: see this run's summary and the failed run"; exit 1; fi

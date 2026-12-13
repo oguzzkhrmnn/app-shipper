@@ -1,0 +1,165 @@
+name: Selfsame web
+run-name: "Selfsame web deploy @ ${{ inputs.ref }}"
+# Builds the Selfsame website (the Expo web export of oguzzkhrmnn/kombin) against the real server and publishes it to the
+# Cloudflare Worker `selfsame-web` (https://getselfsame.com). The same steps as ops/mac/cloudflare-real.command and
+# ops/windows/web-yayinla.ps1 in the app repo, without a computer: started by auto-ship-selfsame.yml when master moves, or by hand
+#   gh workflow run selfsame-web.yml -R oguzzkhrmnn/app-shipper -f ref=<40-hex sha>
+#
+# Secrets (owner): CLOUDFLARE_API_TOKEN (Cloudflare > My Profile > API Tokens > template "Edit Cloudflare Workers"),
+#   CLOUDFLARE_ACCOUNT_ID, SELFSAME_ANON_KEY (public anon key, already used by ship.json), SOURCE_TOKEN (reads the app repo).
+# Optional repo VARIABLES, all public values that ship in the browser bundle: SELFSAME_IOS_STORE_URL, SELFSAME_WEB_SENTRY_DSN,
+#   SELFSAME_STRIPE_PUBLISHABLE_KEY (pk_live_/pk_test_ only: card checkout on the site, docs/handoff/STRIPE-WEB.md in the app repo).
+# The Google web client id (public) is read from ops/windows/web-real.env.example of the sha; the GOOGLE_WEB_CLIENT_ID secret is the fallback.
+#
+# After the publish the live site is asked for /, /explore and /robots.txt. A 5xx answer (the Worker crashes) rolls the Worker back
+# to the version before this run and fails the run; any other wrong answer only fails the run.
+# This repo is public, so this log is public: it prints build output of a public website, never a key.
+on:
+  workflow_dispatch:
+    inputs:
+      ref: { description: "commit sha of oguzzkhrmnn/kombin (40 hex digits)", type: string, required: true }
+
+permissions:
+  contents: read
+
+concurrency:
+  group: selfsame-web
+  cancel-in-progress: false
+
+env:
+  REPO: oguzzkhrmnn/kombin
+  SITE: https://getselfsame.com
+  WRANGLER_SEND_METRICS: "false"
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Validate inputs
+        env:
+          REF: ${{ inputs.ref }}
+          HAS_CF: ${{ secrets.CLOUDFLARE_API_TOKEN != '' && secrets.CLOUDFLARE_ACCOUNT_ID != '' }}
+          HAS_ANON: ${{ secrets.SELFSAME_ANON_KEY != '' }}
+        run: |
+          set -euo pipefail
+          [[ "$REF" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::ref must be a full 40-hex commit sha"; exit 1; }
+          [ "$HAS_CF" = true ] || { echo "::error::CLOUDFLARE_API_TOKEN / CLOUDFLARE_ACCOUNT_ID secret is missing"; exit 1; }
+          [ "$HAS_ANON" = true ] || { echo "::error::SELFSAME_ANON_KEY secret is missing"; exit 1; }
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ env.REPO }}
+          ref: ${{ inputs.ref }}
+          token: ${{ secrets.SOURCE_TOKEN }}
+          path: kombin
+          persist-credentials: false
+      - name: Checked-out commit is the ref
+        env:
+          REF: ${{ inputs.ref }}
+        run: '[ "$(git -C kombin rev-parse HEAD)" = "$REF" ] || { echo "::error::checked-out commit differs from ref"; exit 1; }'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: kombin/package-lock.json
+      - name: Install
+        working-directory: kombin
+        run: npm ci --no-audit --no-fund
+      - name: Build (real server)
+        working-directory: kombin
+        env:
+          ANON: ${{ secrets.SELFSAME_ANON_KEY }}
+          GID_SECRET: ${{ secrets.GOOGLE_WEB_CLIENT_ID }}
+          IOS_URL: ${{ vars.SELFSAME_IOS_STORE_URL }}
+          DSN: ${{ vars.SELFSAME_WEB_SENTRY_DSN }}
+          STRIPE_PK: ${{ vars.SELFSAME_STRIPE_PUBLISHABLE_KEY }}
+          CI: "true"
+        run: |
+          set -euo pipefail
+          GID=$(sed -n 's/^EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID=//p' ops/windows/web-real.env.example 2>/dev/null | tail -n 1 | tr -d '\r" ')
+          GID="${GID:-$GID_SECRET}"
+          [ "${#ANON}" -gt 20 ] || { echo "::error::SELFSAME_ANON_KEY is too short"; exit 1; }
+          case "$GID" in *.apps.googleusercontent.com) ;; *) echo "::error::no Google web client id (ops/windows/web-real.env.example or the GOOGLE_WEB_CLIENT_ID secret)"; exit 1 ;; esac
+          if [ -n "$STRIPE_PK" ]; then
+            [[ "$STRIPE_PK" =~ ^pk_(live|test)_[A-Za-z0-9]+$ ]] || { echo "::error::SELFSAME_STRIPE_PUBLISHABLE_KEY must start with pk_live_ or pk_test_ (the secret sk_ key never goes here)"; exit 1; }
+          fi
+          # only this build's values: no .env file is read, no stray EXPO_PUBLIC_* of the runner survives
+          for v in $(env | sed -n 's/^\(EXPO_PUBLIC_[A-Za-z0-9_]*\)=.*/\1/p'); do unset "$v"; done
+          export EXPO_NO_DOTENV=1
+          export EXPO_PUBLIC_DATA_SOURCE=supabase
+          export EXPO_PUBLIC_SUPABASE_URL=https://api.getselfsame.com
+          export EXPO_PUBLIC_API_URL=https://api.getselfsame.com/app/v1
+          export EXPO_PUBLIC_SUPABASE_ANON_KEY="$ANON"
+          export EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID="$GID"
+          export EXPO_PUBLIC_STYLIST=1
+          export EXPO_PUBLIC_SITE_URL="$SITE"
+          if [ -n "$IOS_URL" ]; then export EXPO_PUBLIC_IOS_STORE_URL="$IOS_URL"; fi
+          if [ -n "$DSN" ]; then export EXPO_PUBLIC_SENTRY_DSN="$DSN"; fi
+          if [ -n "$STRIPE_PK" ]; then export EXPO_PUBLIC_STRIPE_PUBLISHABLE_KEY="$STRIPE_PK"; fi
+          echo "card checkout: $([ -n "$STRIPE_PK" ] && echo on || echo off)"
+          rm -rf dist
+          npx expo export -p web --clear
+          node scripts/copy-site-img.mjs
+          # the same public values for the server render bundle (without them: hydration error #418 on every page)
+          if [ -f scripts/write-worker-data.mjs ]; then node scripts/write-worker-data.mjs; fi
+          grep -rqs "api.getselfsame.com" dist || { echo "::error::the built site does not point at api.getselfsame.com"; exit 1; }
+      - name: Worker config of the sha
+        run: |
+          set -euo pipefail
+          # wrangler.jsonc and worker.mjs point at ../kombin, so they are used from a sibling folder (as on the Mac and on Windows)
+          mkdir -p deploy-cf
+          cp kombin/ops/windows/deploy-cf/worker.mjs kombin/ops/windows/deploy-cf/wrangler.jsonc deploy-cf/
+      - name: Version live before this run
+        id: before
+        working-directory: deploy-cf
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -uo pipefail
+          # newest deployment, its 100% version; empty when it cannot be read (then a failed check does not roll back)
+          v=$(npx -y wrangler@4 deployments list --json 2>/dev/null | jq -r 'sort_by(.created_on) | last | .versions | max_by(.percentage) | .version_id' 2>/dev/null || true)
+          [[ "$v" =~ ^[0-9a-f-]{36}$ ]] || v=""
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          echo "live before: ${v:-unknown}"
+      - name: Publish
+        working-directory: deploy-cf
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: npx -y wrangler@4 deploy
+      - name: Check the live site (5xx rolls back)
+        working-directory: deploy-cf
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          BEFORE: ${{ steps.before.outputs.version }}
+          REF: ${{ inputs.ref }}
+        run: |
+          set -uo pipefail
+          code() { curl -sS -o /dev/null -m 30 -w '%{http_code}' -H 'Cache-Control: no-cache' "$SITE$1" 2>/dev/null || echo 000; }
+          bad="" crash=0
+          for path in / /explore /robots.txt; do
+            c=000
+            for try in 1 2 3 4 5; do
+              c=$(code "$path")
+              [ "$c" = 200 ] && break
+              sleep 6
+            done
+            echo "$path -> $c"
+            if [ "$c" != 200 ]; then bad="$bad $path=$c"; fi
+            case "$c" in 5*) crash=1 ;; esac
+          done
+          if [ -z "$bad" ]; then
+            echo "### getselfsame.com is live at ${REF:0:7}" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          if [ "$crash" = 1 ] && [ -n "$BEFORE" ]; then
+            echo "::error::the live site answers 5xx after the publish ($bad): rolling back to $BEFORE"
+            npx -y wrangler@4 rollback "$BEFORE" -y -m "auto rollback: live check failed at ${REF:0:7}" || echo "::error::ROLLBACK FAILED: roll back by hand (Cloudflare > selfsame-web > Deployments)"
+            echo "### Publish of ${REF:0:7} rolled back ($bad)" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "::error::the live site did not answer 200 after the publish ($bad); not rolled back"
+            echo "### Published ${REF:0:7}, but the live check failed ($bad)" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit 1
