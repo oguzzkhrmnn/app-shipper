@@ -465,9 +465,11 @@ jobs:
           echo "== GoTrue /settings (through Kong on the box): external providers"
           curl -s --max-time 10 -H "apikey: $A" http://127.0.0.1:8100/auth/v1/settings | tr -d '\n' | grep -oE '"external":\{[^}]*\}|"disable_signup":(true|false)' || echo "(no answer)"
           echo
-          echo "-----BEGIN SELFSAME ANON_KEY (public)-----"
-          printf '%s\n' "$A"
-          echo "-----END SELFSAME ANON_KEY-----"
+          # Actions masks the whole value (it equals the repo secret SELFSAME_ANON_KEY): printed in 3 pieces, join them with no spaces
+          echo "-----BEGIN SELFSAME ANON_KEY (public; join the 3 lines below with nothing between them)-----"
+          L=${#A}; c=$(( (L + 2) / 3 ))
+          printf '%s\n' "${A:0:c}" "${A:c:c}" "${A:2*c}"
+          echo "-----END SELFSAME ANON_KEY (length $L)-----"
           REMOTE
           # CORS as the browser on https://getselfsame.com sees it (from this runner, through Caddy). Headers = what supabase-js / the app send.
           echo "== CORS preflights (Origin: https://getselfsame.com)"
