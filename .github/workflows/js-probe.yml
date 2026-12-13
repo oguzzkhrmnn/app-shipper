@@ -45,7 +45,9 @@ jobs:
         continue-on-error: true
         env:
           JEST_FILTER: ${{ inputs.jest }}
-        run: npx jest --ci $JEST_FILTER 2>&1 | tail -300
+        run: |
+          npx jest --ci $JEST_FILTER > /tmp/jest.log 2>&1; tail -300 /tmp/jest.log
+          echo "--- failed suites (all):"; grep -E '^FAIL ' /tmp/jest.log | sort -u
       - name: Bundle (iOS release)
         if: ${{ !inputs.web }}
         working-directory: app
@@ -90,7 +92,7 @@ jobs:
             pg.on('console', (m) => { if (m.type() === 'error') errs.push(m.text().slice(0, 220)); });
             pg.on('pageerror', (e) => errs.push('PAGEERROR ' + String(e).slice(0, 220)));
             pg.on('response', async (r) => { const u = r.url(); if (/api\.getselfsame\.com|accounts\.google\.com/.test(u)) calls.push(`${r.request().method()} ${r.status()} ${u.replace(/[?#].*$/, '').slice(0, 110)} acao=${r.headers()['access-control-allow-origin'] ?? '-'}`); });
-            pg.on('requestfailed', (r) => { const u = r.url(); if (/api\.getselfsame\.com/.test(u)) calls.push(`FAILED ${r.request().method()} ${u.replace(/[?#].*$/, '').slice(0, 110)} ${r.failure()?.errorText}`); });
+            pg.on('requestfailed', (r) => { const u = r.url(); if (/api\.getselfsame\.com/.test(u)) calls.push(`FAILED ${r.method()} ${u.replace(/[?#].*$/, '').slice(0, 110)} ${r.failure()?.errorText}`); });
             try { await pg.goto('http://localhost:8081' + path, { waitUntil: 'networkidle', timeout: 45000 }); } catch (e) { errs.push('GOTO ' + String(e).slice(0, 160)); }
             await pg.waitForTimeout(4000);
             const text = (await pg.evaluate(() => document.body?.innerText ?? '')).replace(/\s+/g, ' ');
