@@ -180,7 +180,10 @@ jobs:
           SHA=$1; DOM=$2; [ "$DOM" = "-" ] && DOM=""
           B=/opt/selfsame/build/${SHA:0:12}
           if [ ! -e /opt/selfsame/.env ]; then "$B/ops/scripts/gen-secrets.sh" --rehearsal ${DOM:+--domain "$DOM"} </dev/null; else echo ".env exists: untouched"; fi
-          "$B/ops/deploy.sh" --from-archive --ref "$SHA" --yes </dev/null
+          # The paid image provider is live on this box by the owner's decision (2026-12-14): the marker file /opt/selfsame/PAID_LIVE says so.
+          # deploy.sh refuses to deploy over an armed paid switch unless told that this is intended; without the marker nothing changes.
+          PAID=""; if [ -e /opt/selfsame/PAID_LIVE ]; then PAID="--allow-paid"; echo "PAID_LIVE marker present: deploying with --allow-paid"; fi
+          "$B/ops/deploy.sh" --from-archive --ref "$SHA" --yes $PAID </dev/null
           REMOTE
       - name: Migrate (check, then apply)
         if: ${{ inputs.action == 'migrate' }}
