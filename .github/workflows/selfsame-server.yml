@@ -34,6 +34,10 @@ run-name: "Selfsame server ${{ inputs.action }} @ ${{ inputs.ref }}"
 #   stylist-index-probe    (P105) slug sitemaps[,store,...] runs the sitemap / JSON-LD stores probe instead. slug optional country list like TR,GB: the ref's collectors from the box without the database (deploy-dry it first)
 #   stylist-tester   (S1) stylist-switch.sh tester add|remove|list me (input slug: add-me | remove-me | list): the owner's account (the oldest real auth user) joins or leaves ops.config
 #               stylist.unlimited_user_ids (no per-person daily message cap / spend guard). Prints only ok / not found and counts, never an address or an id (this repo and its logs are PUBLIC)
+#   stylist-search-v2   stylist-switch.sh search-v2 add|remove|list me (input slug: add-me | remove-me | list): the owner's account joins or leaves ops.config stylist.search_v2_users
+#               (the v2 store search for that account only). Needs a build whose stylist-switch.sh has the subcommand. Prints only ok / not found, counts and the search_v2 flag, never an address or an id
+#   stylist-prompt-variant   stylist-switch.sh prompt-variant set-v2|set-v3|remove|list me (input slug: me-v2 | me-v3 | remove-me | list): the owner's entry in ops.config
+#               stylist.prompt_variant_users. Prints only ok / not found, the count, the default variant and that account's variant, never an address or an id
 #   smoke-live  ops/scripts/smoke-live.sh of the given ref (deploy-dry that sha first): a throwaway user walks the real-mode app flows
 #               through https://api.<domain>, ONE real Stilist message included (a few cents); prints only step, status, ok/FAIL, ms,
 #               error code; the user is always deleted. smoke-live-nollm: the same without the Stilist message
@@ -68,9 +72,9 @@ on:
       ref: { description: "commit sha of the app repo (40 hex digits for every action that sends source)", type: string, required: true }
       action:
         type: choice
-        options: [status, bootstrap, deploy-dry, deploy, migrate, prod-check, units, caddy, stylist-status, stylist-check, stylist-on, stylist-off, stylist-stores, stylist-recent, stylist-recent-problems, stylist-limits, stylist-eval, stylist-fetch-probe, stylist-own-fetch-probe, stylist-own-fetch-list, stylist-reader-probe, stylist-reader-shape, stylist-shopping-check, stylist-shopping-on, stylist-shopping-off, stylist-tester, stylist-index-status, stylist-index-run, stylist-index-on, stylist-index-off, stylist-index-purge-images, stylist-index-country, stylist-index-discovery, stylist-index-probe, stylist-index-shopping-probe, render-probe, smoke-live, smoke-live-nollm, ai-status, ai-real, ai-off, anon-key, apple-status, apple-on, apple-off, looks-dry, looks-sync, looks-pause, catalog-proxy-status, catalog-proxy-set, catalog-proxy-clear, auth-status, auth-google-web-set]
+        options: [status, bootstrap, deploy-dry, deploy, migrate, prod-check, units, caddy, stylist-status, stylist-check, stylist-on, stylist-off, stylist-stores, stylist-recent, stylist-recent-problems, stylist-limits, stylist-eval, stylist-fetch-probe, stylist-own-fetch-probe, stylist-own-fetch-list, stylist-reader-probe, stylist-reader-shape, stylist-shopping-check, stylist-shopping-on, stylist-shopping-off, stylist-tester, stylist-search-v2, stylist-prompt-variant, stylist-index-status, stylist-index-run, stylist-index-on, stylist-index-off, stylist-index-purge-images, stylist-index-country, stylist-index-discovery, stylist-index-probe, stylist-index-shopping-probe, render-probe, smoke-live, smoke-live-nollm, ai-status, ai-real, ai-off, anon-key, apple-status, apple-on, apple-off, looks-dry, looks-sync, looks-pause, catalog-proxy-status, catalog-proxy-set, catalog-proxy-clear, auth-status, auth-google-web-set]
         default: status
-      slug: { description: "stylist-tester: add-me | remove-me | list; stylist-limits: plan-off | plan-on (plan limits of every account); looks-pause: the slug of the card to pause (lower-case letters, digits, single hyphens); stylist-eval: optional group ids like A,B,F", type: string, default: "" }
+      slug: { description: "stylist-tester / stylist-search-v2: add-me | remove-me | list; stylist-prompt-variant: me-v2 | me-v3 | remove-me | list; stylist-limits: plan-off | plan-on (plan limits of every account); looks-pause: the slug of the card to pause (lower-case letters, digits, single hyphens); stylist-eval: optional group ids like A,B,F", type: string, default: "" }
       domain: { description: "apex domain, e.g. getselfsame.com (api.<domain> is the API host). Used by deploy-dry/deploy when .env is created, and by caddy", type: string, default: "" }
 
 permissions:
@@ -204,7 +208,7 @@ jobs:
           SLUG: ${{ inputs.slug }}
         run: |
           sub="${ACTION#stylist-}"
-          case "$sub" in status|check|on|off|stores|recent|recent-problems|limits|eval|fetch-probe|own-fetch-probe|own-fetch-list|reader-probe|reader-shape|shopping-check|shopping-on|shopping-off|tester|index-status|index-run|index-on|index-off|index-purge-images|index-country|index-discovery|index-probe|index-shopping-probe) ;; *) echo "bad action"; exit 1 ;; esac
+          case "$sub" in status|check|on|off|stores|recent|recent-problems|limits|eval|fetch-probe|own-fetch-probe|own-fetch-list|reader-probe|reader-shape|shopping-check|shopping-on|shopping-off|tester|search-v2|prompt-variant|index-status|index-run|index-on|index-off|index-purge-images|index-country|index-discovery|index-probe|index-shopping-probe) ;; *) echo "bad action"; exit 1 ;; esac
           # P105 index actions: the slug is checked against a strict pattern and turned into fixed words; nothing else reaches the remote shell
           case "$sub" in
             index-run)
@@ -234,6 +238,14 @@ jobs:
           if [ "$sub" = tester ]; then
             # fixed words only: the slug picks one of three; nothing from the input reaches the remote shell except these literals
             case "$SLUG" in add-me) sub="tester add me" ;; remove-me) sub="tester remove me" ;; list|"") sub="tester list me" ;; *) echo "stylist-tester: slug must be add-me, remove-me or list"; exit 1 ;; esac
+          fi
+          if [ "$sub" = search-v2 ]; then
+            # fixed words only: the slug picks one of three; nothing from the input reaches the remote shell except these literals
+            case "$SLUG" in add-me) sub="search-v2 add me" ;; remove-me) sub="search-v2 remove me" ;; list|"") sub="search-v2 list me" ;; *) echo "stylist-search-v2: slug must be add-me, remove-me or list"; exit 1 ;; esac
+          fi
+          if [ "$sub" = prompt-variant ]; then
+            # fixed words only: the slug picks one of four; nothing from the input reaches the remote shell except these literals
+            case "$SLUG" in me-v2) sub="prompt-variant set-v2 me" ;; me-v3) sub="prompt-variant set-v3 me" ;; remove-me) sub="prompt-variant remove me" ;; list|"") sub="prompt-variant list me" ;; *) echo "stylist-prompt-variant: slug must be me-v2, me-v3, remove-me or list"; exit 1 ;; esac
           fi
           if [ "$sub" = eval ] || [ "$sub" = fetch-probe ]; then
             # eval: the slug input may hold group ids, e.g. A,B,F (capital letters, commas); empty = all groups. fetch-probe: one tiny call per store page.
